@@ -295,6 +295,7 @@ class PostProcessing:
                     options = video_encoder_options(Types.VideoCodec.H264, crf, encoder_preset)
                     if h264_profile != "auto":
                         options["profile"] = h264_profile
+                    stream.codec_context.thread_type = "FRAME"
                     stream.options = options
                     set_video_color_properties(stream.codec_context, "sRGB")
                 for image in batch:
