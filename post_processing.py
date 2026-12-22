@@ -4,9 +4,11 @@
 # Original notices are retained in LICENSE and NOTICE.md.
 # Modifications Copyright (C) 2026 LordLocksley.
 # Modified 2026-10-21: standalone identity and medium encoder-preset default.
+# Modified 2026-12-23: V2 effects and encoding, shared segment lifetime.
 # See LICENSE (GPLv3), LICENSE-AGPL-3.0.txt and NOTICE.md for applicable terms.
 
 import gc
+import logging
 import os
 import queue
 import tempfile
@@ -14,7 +16,9 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, closing
 from fractions import Fraction
+from itertools import islice
 
 import av
 from av.video.reformatter import VideoReformatter
@@ -34,7 +38,11 @@ class PostProcessing:
     _TONE_FRAMES = 8
     _TONE_THUMBNAIL = 192
     _GROUP_MODES = ("full sequence", "normal (64)", "low vram (16)", "custom")
-    _ENCODER_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+    # Keep the saved x264 names in widget order. Values are the nearest NVENC speed tiers.
+    _ENCODER_PRESETS = {
+        "ultrafast": "p1", "superfast": "p2", "veryfast": "p3", "faster": "p3",
+        "fast": "p4", "medium": "p4", "slow": "p5", "slower": "p6", "veryslow": "p7",
+    }
     _H264_PROFILES = ("auto", "baseline", "main", "high")
 
     @classmethod
@@ -160,10 +168,12 @@ class PostProcessing:
         return batch.add(noise).clamp_(0.0, 1.0).mul_(255).byte().cpu()
 
     @staticmethod
-    def _upscale_group(images, method, scale, executor, frame_cache, drop_first, pbar=None):
+    def _upscale_group(images, method, scale, executor, frame_cache, drop_first, pbar=None, size=None):
         import nodes
 
         def upscale_frame(index):
+            if size is not None:
+                return nodes.ImageScale().upscale(images[index:index + 1], method, *size, "disabled")[0]
             return nodes.ImageScaleBy().upscale(images[index:index + 1], method, scale)[0]
 
         output = None
@@ -189,7 +199,8 @@ class PostProcessing:
                 following = next(indices, None)
                 if following is not None:
                     pending[executor.submit(upscale_frame, following)] = following
-        frame_cache[0] = output[-1:].clone()
+        if frame_cache is not None:
+            frame_cache[0] = output[-1:].clone()
         return output
 
     def _finish_group(self, images, grain, grain_intensity, saturation_mix):
@@ -258,8 +269,49 @@ class PostProcessing:
         return -round(float(np.median(offsets[stable_tiles])))
 
     @classmethod
+    def _open_encoder(cls, containers, path, rate, width, height, crf, preset, profile, method):
+        def open_stream(codec, options):
+            output = containers.enter_context(av.open(path, mode="w", format="mp4"))
+            stream = output.add_stream(codec, rate=rate)
+            stream.width, stream.height = width, height
+            stream.pix_fmt = "yuv420p"
+            if profile != "auto":
+                options["profile"] = profile
+            stream.options = options
+            ctx = stream.codec_context
+            set_video_color_properties(ctx, "sRGB")
+            if codec == "h264_nvenc":
+                ctx.bit_rate = 0
+                ctx.open()  # Check the driver and session before consuming frames or writing the MP4.
+            else:
+                ctx.thread_type = "FRAME"
+            return output, stream
+
+        if crf and method in ("Auto", "NVENC"):
+            tier = cls._ENCODER_PRESETS[preset]
+            cq = min(crf + 8, 51)
+            try:
+                output, stream = open_stream("h264_nvenc", {
+                    "preset": tier, "tune": "hq", "rc": "vbr", "cq": str(cq)})
+            except (av.codec.codec.UnknownCodecError, av.error.FFmpegError) as exc:
+                if method == "NVENC":
+                    raise RuntimeError(
+                        f"NVENC could not start. Check NVIDIA driver and PyAV NVENC support, "
+                        f"or select Auto or libx264. {exc}") from exc
+                # Discard the unopened stream. No frame has been passed to either encoder yet.
+                containers.close()
+                logging.warning("Lokken V2: NVENC unavailable, using libx264 (%s)", exc)
+            else:
+                return output, stream, f"NVENC {tier.upper()} CQ {cq} ({preset})"
+
+        options = video_encoder_options(Types.VideoCodec.H264, crf, preset)
+        output, stream = open_stream("libx264", options)
+        return output, stream, f"libx264 {preset} CRF {crf}"
+
+    @classmethod
     def _encode_video(cls, path, frame_rate, batches, cancelled, timings, crf=0,
-                      encoder_preset="medium", h264_profile="auto", reference_luma=None):
+                      encoder_preset="medium", h264_profile="auto", reference_luma=None,
+                      encoding_method=None):
         rate = Fraction(round(frame_rate * 1000), 1000)
         stream = None
         reformatter = VideoReformatter()
@@ -267,7 +319,8 @@ class PostProcessing:
         pending = []
         correction = None if reference_luma is not None else 0
 
-        with av.open(path, mode="w", format="mp4") as output:
+        encoder_info = None
+        with ExitStack() as containers:
             def encode_frame(frame):
                 nonlocal frame_index
                 if correction:
@@ -288,16 +341,11 @@ class PostProcessing:
                     break
                 started = time.perf_counter()
                 if stream is None:
-                    stream = output.add_stream("h264", rate=rate)
-                    stream.width = batch.shape[2]
-                    stream.height = batch.shape[1]
-                    stream.pix_fmt = "yuv420p"
-                    options = video_encoder_options(Types.VideoCodec.H264, crf, encoder_preset)
-                    if h264_profile != "auto":
-                        options["profile"] = h264_profile
-                    stream.codec_context.thread_type = "FRAME"
-                    stream.options = options
-                    set_video_color_properties(stream.codec_context, "sRGB")
+                    output, stream, encoder_info = cls._open_encoder(
+                        containers, path, rate, batch.shape[2], batch.shape[1], crf,
+                        encoder_preset, h264_profile, encoding_method)
+                    if encoding_method is not None:
+                        logging.info("Lokken V2: Encoder: %s", encoder_info)
                 for image in batch:
                     if cancelled.is_set():
                         return
@@ -324,21 +372,14 @@ class PostProcessing:
                         encode_frame(buffered)
                 output.mux(stream.encode(None))
                 timings["Encoding"] += time.perf_counter() - started
-        return correction
+        return correction, encoder_info
 
-    def process(self, images=None, upscale=True, upscale_method="lanczos", upscale_by=2.0,
-                interpolate=True, original_fps=24.0, interpolate_by=2,
-                grain=True, grain_intensity=0.025, saturation_mix=0.25,
-                batching_mode="normal (64)", custom_batch_size=16, audio_pass=None, unique_id=None,
-                dual_pass_rife=False, compress=True, crf=18, video=None,
-                encoder_preset="medium", h264_profile="auto", tone_reference=None):
-        encoding_crf = crf if compress else 0
+    @staticmethod
+    def _source(images, video, original_fps, audio_pass, encoding_crf, h264_profile):
         if encoding_crf == 0 and h264_profile != "auto":
             raise ValueError(
                 "H.264 Baseline/Main/High profiles do not support this encoder's lossless mode. "
                 "Set h264_profile to auto, or enable compression with CRF above 0.")
-        started = time.perf_counter()
-        workflow_started = self._workflow_started
         if video is not None:
             components = video.get_components()
             images = components.images
@@ -347,9 +388,21 @@ class PostProcessing:
                 audio_pass = components.audio
         if images is None:
             raise ValueError("Video Post Processing — Lokken needs a video or image batch.")
-        frame_count = int(images.shape[0])
-        if frame_count == 0:
+        if not len(images):
             raise ValueError("Video Post Processing — Lokken needs at least one frame.")
+        return images, original_fps, audio_pass
+
+    def process(self, images=None, upscale=True, upscale_method="lanczos", upscale_by=2.0,
+                interpolate=True, original_fps=24.0, interpolate_by=2,
+                grain=True, grain_intensity=0.025, saturation_mix=0.25,
+                batching_mode="normal (64)", custom_batch_size=16, audio_pass=None, unique_id=None,
+                dual_pass_rife=False, compress=True, crf=18, video=None,
+                encoder_preset="medium", h264_profile="auto", tone_reference=None):
+        started = time.perf_counter()
+        encoding_crf = crf if compress else 0
+        images, original_fps, audio_pass = self._source(
+            images, video, original_fps, audio_pass, encoding_crf, h264_profile)
+        frame_count = len(images)
         batching_mode = batching_mode.lower()
         do_interpolate = interpolate and frame_count > 1
         use_dual_pass_rife = dual_pass_rife
@@ -373,6 +426,15 @@ class PostProcessing:
         pbar = comfy.utils.ProgressBar(progress_total, node_id=unique_id)
         pbar.update_absolute(0)
         timings = {"RIFE": 0.0, "Upscale": 0.0, "Grain": 0.0, "Encoding": 0.0}
+        groups = self._legacy_groups(images, group_size, upscale, upscale_method, upscale_by,
+                                     do_interpolate, multiplier, use_dual_pass_rife, batching_mode,
+                                     grain, grain_intensity, saturation_mix, pbar, timings)
+        return self._save(groups, fps, audio_pass, tone_reference, encoding_crf, encoder_preset,
+                          h264_profile, pbar, timings, started)
+
+    def _save(self, groups, fps, audio_pass, tone_reference, encoding_crf, encoder_preset,
+              h264_profile, pbar, timings, started, encoding_method=None):
+        workflow_started = self._workflow_started
         reference_luma = self._read_tone_reference(tone_reference) if tone_reference is not None else None
         temp_dir = tempfile.TemporaryDirectory(prefix="lokken_video_")
         path = os.path.join(temp_dir.name, "video.mp4")
@@ -380,7 +442,8 @@ class PostProcessing:
         cancelled = threading.Event()
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lokken-video")
         encoder = executor.submit(self._encode_video, path, fps, batches, cancelled, timings,
-                                  encoding_crf, encoder_preset, h264_profile, reference_luma)
+                                  encoding_crf, encoder_preset, h264_profile, reference_luma,
+                                  encoding_method)
 
         def submit_batch(batch):
             while True:
@@ -394,6 +457,43 @@ class PostProcessing:
                 except queue.Full:
                     continue
 
+        finished = False
+        try:
+            with closing(groups):
+                for pixels in groups:
+                    submit_batch(pixels)
+                    del pixels
+            submit_batch(None)
+            tone_offset, encoder_info = encoder.result()
+            pbar.update(1)
+            finished = True
+        finally:
+            cancelled.set()
+            executor.shutdown(wait=True)
+            if not finished:
+                temp_dir.cleanup()
+
+        # ConcatenateVideo flattens VideoFromList and keeps only its file segments.
+        segment = InputImpl.VideoFromFile(path)
+        segment._lokken_temp_dir = temp_dir
+        video = InputImpl.VideoFromList([segment], complete_audio=audio_pass, codec=Types.VideoCodec.H264)
+        video._lokken_temp_dir = temp_dir
+        finished_at = time.perf_counter()
+        stats = "Node generation time: {:.2f}s\n{}\n\nTotal Elapsed Time: {}".format(
+            finished_at - started,
+            "\n".join("{}: {}".format(stage, "Off" if duration < 0.005 else "{:.2f}s".format(duration))
+                      for stage, duration in timings.items()),
+            "{:.2f}s".format(finished_at - workflow_started) if workflow_started is not None else "Unavailable")
+        if encoding_method is not None:
+            stats += f"\nEncoder: {encoder_info}"
+        if reference_luma is not None:
+            stats += f"\nJoin tone correction: {tone_offset:+d} luma levels"
+        return (video, fps, stats)
+
+    def _legacy_groups(self, images, group_size, upscale, upscale_method, upscale_by,
+                       do_interpolate, interpolate_by, use_dual_pass_rife, batching_mode,
+                       grain, grain_intensity, saturation_mix, pbar, timings):
+        frame_count = len(images)
         rife = model = None
         frame_cache = [None]
         upscale_cache = [None]
@@ -410,7 +510,6 @@ class PostProcessing:
                 source, upscale_method, upscale_by, upscale_executor, upscale_cache, start > 0)
             return result, time.perf_counter() - started
 
-        finished = False
         try:
             if upscale:
                 upscale_executor = ThreadPoolExecutor(
@@ -465,17 +564,11 @@ class PostProcessing:
                     if grain:
                         timings["Grain"] += max(0.0, elapsed - rife_elapsed)
                         pbar.update(1)
-                    submit_batch(pixels)
+                    yield pixels
                     batch = pixels = None
                 group_frames = None
                 del source
-            submit_batch(None)
-            tone_offset = encoder.result()
-            pbar.update(1)
-            finished = True
         finally:
-            cancelled.set()
-            executor.shutdown(wait=True)
             if prepare_executor is not None:
                 prepare_executor.shutdown(wait=True, cancel_futures=True)
             prepared = None
@@ -486,21 +579,341 @@ class PostProcessing:
             frame_cache[0] = None
             model = None
             self._close_rife(rife)
-            if not finished:
-                temp_dir.cleanup()
 
-        video = InputImpl.VideoFromList(
-            [InputImpl.VideoFromFile(path)], complete_audio=audio_pass, codec=Types.VideoCodec.H264)
-        video._lokken_temp_dir = temp_dir
-        finished_at = time.perf_counter()
-        stats = "Node generation time: {:.2f}s\n{}\n\nTotal Elapsed Time: {}".format(
-            finished_at - started,
-            "\n".join("{}: {}".format(stage, "Off" if duration < 0.005 else "{:.2f}s".format(duration))
-                      for stage, duration in timings.items()),
-            "{:.2f}s".format(finished_at - workflow_started) if workflow_started is not None else "Unavailable")
-        if reference_luma is not None:
-            stats += f"\nJoin tone correction: {tone_offset:+d} luma levels"
-        return (video, fps, stats)
+
+class PostProcessingV2(PostProcessing):
+    DESCRIPTION = (
+        "Process video or image batches in small groups. Auto selects RTX or Lanczos upscaling, "
+        "RTX or RIFE interpolation and NVENC or libx264 H.264 encoding independently. "
+        "Set a multiplier to 1 to skip that effect and grain intensity to 0 to skip grain. "
+        "Optional inputs supply audio and a previous segment for brightness matching."
+    )
+    _ENCODING_METHODS = ("Auto", "NVENC", "libx264")
+    _RIFE = "rife_v4.25.safetensors"
+    _RIFE_URL = "https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/" + _RIFE
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        schema = super().INPUT_TYPES()
+        old = schema["required"]
+        levels = ["LOW", "MEDIUM", "HIGH", "ULTRA"]
+        schema["required"] = {
+            "original_fps": ("FLOAT", {**old["original_fps"][1],
+                "tooltip": "Frame rate before interpolation. A connected VIDEO supplies its own FPS."}),
+            "upscale_method": (["Auto", "RTX", "Lanczos"], {
+                "tooltip": "Auto uses NVIDIA VFX on supported RTX GPUs, otherwise CPU Lanczos. "
+                           "For RTX, install ComfyUI Nvidia VFX Nodes in Manager and restart ComfyUI. "
+                           "Both use the same output dimensions. Set upscale_by to 1.00 to skip either."}),
+            "upscale_by": ("FLOAT", {"default": 1.3, "min": 1.0, "max": 4.0, "step": 0.01,
+                "tooltip": "1.00 = OFF. Larger values scale each dimension and align it to 8 pixels."}),
+            "rtx_quality": (levels + ["HIGHBITRATE_" + level for level in levels], {
+                "default": "ULTRA", "tooltip": "RTX upscaling only. HIGHBITRATE presets are for clean sources."}),
+            "rtx_strength": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01,
+                "tooltip": "RTX enhancement strength. To disable scaling, set upscale_by to 1.00."}),
+            "framegen_method": (["Auto", "RTX", "RIFE"], {
+                "tooltip": "Auto uses RTX FrameGen where supported, otherwise native RIFE. "
+                           "For RTX, install ComfyUI Nvidia VFX Nodes in Manager and restart ComfyUI. "
+                           "RIFE needs " + cls._RIFE + " in ComfyUI/models/frame_interpolation/. "
+                           "No model is needed at 1x."}),
+            "interpolate_by": ("INT", {"default": 1, "min": 1, "max": 8, "step": 1,
+                "tooltip": "1 = OFF. 2–8 multiply the input FPS. For example, 2 turns 24 FPS into 48 FPS."}),
+            "rtx_framegen_quality": (["LOW", "MEDIUM", "HIGH"], {"default": "HIGH",
+                "tooltip": "Quality of NVIDIA-generated intermediate frames. No effect on RIFE."}),
+            "rtx_shot_detection": ("BOOLEAN", {"default": True,
+                "tooltip": "Let RTX FrameGen detect cuts between shots. No effect on RIFE."}),
+            "rtx_encoding": (["10-bit RGB", "8-bit RGB"], {
+                "tooltip": "Precision between RTX effects. H.264 output remains 8-bit SDR."}),
+            "grain_intensity": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001,
+                "tooltip": "0 = OFF. Positive values add film grain after scaling and interpolation."}),
+            "saturation_mix": ("FLOAT", {**old["saturation_mix"][1],
+                "tooltip": "At 0, all channels share the same grain. Higher values add color variation. "
+                           "Has no effect when grain intensity is 0."}),
+            "compress": ("BOOLEAN", {**old["compress"][1],
+                "tooltip": "Disable for lossless H.264 after conversion to 8-bit YUV 4:2:0. "
+                           "Use Auto or libx264 with H.264 profile auto."}),
+            "crf": ("INT", {**old["crf"][1],
+                "display_name": "Encoding quality",
+                "tooltip": "Lower values preserve more detail and usually produce larger files. "
+                           "Enter a libx264 CRF value. NVENC automatically adds 8 for CQ, capped at 51.\n"
+                           "CRF 16 ≈ CQ 24   •   CRF 18 ≈ CQ 26 (default)   •   CRF 20 ≈ CQ 28\n"
+                           "These are approximate quality matches. For lossless, select Auto or libx264, "
+                           "leave the H.264 profile on auto and set quality to 0 or disable compression."}),
+            "encoder_preset": (list(cls._ENCODER_PRESETS), {
+                "default": "medium", "display_name": "Encoding preset",
+                "tooltip": "Faster presets favor speed. Slower ones favor compression efficiency. "
+                           "libx264 uses the selected preset directly. NVENC maps ultrafast to P1, "
+                           "superfast to P2, veryfast and faster to P3, fast and medium to P4, "
+                           "slow to P5, slower to P6 and veryslow to P7."}),
+            "h264_profile": old["h264_profile"],
+        }
+        # Append the widget and allow previously saved API prompts to omit it.
+        schema["optional"]["encoding_method"] = (list(cls._ENCODING_METHODS), {
+            "default": "Auto", "display_name": "Encoding method",
+            "tooltip": "Auto tries NVIDIA NVENC for compressed H.264 and uses CPU libx264 if "
+                       "NVENC cannot start. Lossless always uses libx264 in Auto. "
+                       "Select NVENC to require hardware encoding or libx264 to force CPU encoding. "
+                       "This setting is independent of RTX upscaling and frame generation."})
+        return schema
+
+    @staticmethod
+    def _backends(device, upscale, framegen):
+        nv = None
+        capability = (0, 0)
+        if (device.type == "cuda" and not torch.version.hip
+                and {upscale, framegen}.intersection({"Auto", "RTX"})):
+            capability = torch.cuda.get_device_capability(device)
+            if capability >= (7, 5) and "GTX" not in torch.cuda.get_device_name(device):
+                try:
+                    import nvvfx as nv
+                except (ImportError, OSError) as exc:
+                    logging.info("Lokken: NVIDIA VFX unavailable (%s)", exc)
+
+        def select(method, supported, alternative):
+            if method == "Auto":
+                return "RTX" if supported else alternative
+            if method == "RTX" and not supported:
+                raise RuntimeError(
+                    f"RTX {'upscaling' if alternative == 'Lanczos' else 'FrameGen'} is unavailable. "
+                    "Check GPU support, install or update 'ComfyUI Nvidia VFX Nodes' in ComfyUI Manager "
+                    f"and restart ComfyUI. Or choose {alternative} or set this multiplier to 1.")
+            return method
+
+        upscale = select(upscale, hasattr(nv, "VideoSuperRes"), "Lanczos")
+        framegen = select(framegen, capability >= (8, 9) and hasattr(nv, "VideoFrameGeneration"), "RIFE")
+        return upscale, framegen, nv
+
+    @classmethod
+    def _rife_loader(cls):
+        import folder_paths
+
+        if not folder_paths.get_full_path("frame_interpolation", cls._RIFE):
+            raise FileNotFoundError(
+                f"RIFE frame generation needs {cls._RIFE}. Download {cls._RIFE_URL} "
+                "to ComfyUI/models/frame_interpolation/ or set interpolate_by to 1 to disable FrameGen.")
+        try:
+            from comfy_extras.nodes_frame_interpolation import FrameInterpolationModelLoader
+        except ImportError as exc:
+            raise RuntimeError("Update ComfyUI for native RIFE support or set interpolate_by to 1.") from exc
+        return FrameInterpolationModelLoader
+
+    @classmethod
+    def _load_rife(cls):
+        return cls._rife_loader().execute(cls._RIFE)[0]
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, upscale_method=None, upscale_by=None, framegen_method=None, interpolate_by=None):
+        # ComfyUI skips its choice and range checks for named validation arguments.
+        # Linked values arrive as None until execution.
+        schema = cls.INPUT_TYPES()["required"]
+        for key, value in (("upscale_method", upscale_method), ("upscale_by", upscale_by),
+                           ("framegen_method", framegen_method), ("interpolate_by", interpolate_by)):
+            if value is None:
+                continue
+            kind, options = schema[key]
+            if isinstance(kind, list):
+                if value not in kind:
+                    return f"{key} must be one of {', '.join(kind)}."
+            elif not options["min"] <= value <= options["max"]:
+                return f"{key} must be between {options['min']} and {options['max']}."
+
+        upscale = upscale_method if upscale_method and upscale_by is not None and upscale_by > 1 else "Off"
+        framegen = framegen_method if framegen_method and interpolate_by is not None and interpolate_by > 1 else "Off"
+        try:
+            _, selected, _ = cls._backends(comfy.model_management.get_torch_device(), upscale, framegen)
+            if selected == "RIFE":
+                cls._rife_loader()  # Check availability without loading weights.
+        except (FileNotFoundError, RuntimeError) as exc:
+            return str(exc)
+        return True
+
+    @staticmethod
+    def _rtx_input(image, device, ten_bit):
+        rgb = image.to(device=device, dtype=torch.float32)
+        if not ten_bit:
+            return rgb.movedim(-1, 0).contiguous()
+        r, g, b = rgb.clamp(0, 1).mul_(1023).round_().int().unbind(-1)
+        return (r | (g << 10) | (b << 20) | (3 << 30)).view(torch.uint32).contiguous()
+
+    @staticmethod
+    def _rtx_rgb(frame):
+        if frame.dtype != torch.uint32:
+            return frame.movedim(0, -1)
+        pixels = frame.view(torch.int32)
+        return torch.stack([(pixels >> shift) & 1023 for shift in (0, 10, 20)], -1).float().div_(1023)
+
+    @staticmethod
+    def _rife_frames(frames, patcher, multiplier, height, width):
+        from comfy.ldm.common_dit import pad_to_patch_size
+
+        model = patcher.model
+        device, dtype = patcher.load_device, patcher.model_dtype()
+        memory = model.memory_used_forward((2, height, width, 3), dtype)
+        comfy.model_management.load_models_gpu([patcher], memory_required=memory)
+        previous = features = None
+        align = model.pad_align
+        # Match native RIFE's timestep batch for each pair. A smaller batch after
+        # an OOM persists for this clip, independently of the four-frame encoder groups.
+        batch = multiplier - 1
+        steps = torch.tensor([i / multiplier for i in range(1, multiplier)],
+                             dtype=dtype, device=device).view(-1, 1, 1, 1)
+        for frame in frames:
+            current = frame.movedim(-1, 0).unsqueeze(0).to(device=device, dtype=dtype)
+            current = pad_to_patch_size(current, (align, align), padding_mode="reflect")
+            next_features = model.extract_features(current)
+            if previous is not None:
+                times = steps.expand(-1, 1, *current.shape[-2:])
+                offset = 0
+                while offset < len(times):
+                    comfy.model_management.throw_exception_if_processing_interrupted()
+                    count = min(batch, len(times) - offset)
+                    try:
+                        mids = model(previous.expand(count, -1, -1, -1),
+                                     current.expand(count, -1, -1, -1),
+                                     timestep=times[offset:offset + count],
+                                     cache={"img0": features, "img1": next_features})
+                    except comfy.model_management.OOM_EXCEPTION:
+                        if batch <= 1:
+                            raise
+                        batch = max(1, batch // 2)
+                        comfy.model_management.soft_empty_cache()
+                        continue
+                    for i in range(count):
+                        yield mids[i, :, :height, :width].movedim(0, -1).float().clamp_(0, 1)
+                    del mids
+                    offset += count
+            yield frame.to(device)
+            previous, features = current, next_features
+
+    def _scaled_frames(self, images, size, upscale, sr, device, ten_bit, stream):
+        if upscale == "Lanczos":
+            with ThreadPoolExecutor(max_workers=min(self._UPSCALE_WORKERS, os.cpu_count() or 1, 4),
+                                    thread_name_prefix="lokken-upscale") as pool:
+                for start in range(0, len(images), 4):
+                    yield from self._upscale_group(images[start:start + 4].cpu(), "lanczos", None,
+                                                   pool, None, False, size=size)
+            return
+        for image in images:
+            comfy.model_management.throw_exception_if_processing_interrupted()
+            if sr is None:
+                yield image
+            else:
+                source = self._rtx_input(image, device, ten_bit)
+                # The SDK reuses its output on the next run. Copy on the effect stream.
+                yield torch.from_dlpack(sr.run(source, stream_ptr=stream).image).clone()
+
+    def _rtx_frames(self, frames, fg, multiplier, from_sr, device, ten_bit, stream):
+        previous = None
+        for frame in frames:
+            current = frame if from_sr else self._rtx_input(frame, device, ten_bit)
+            if previous is not None:
+                for step in range(1, multiplier):
+                    comfy.model_management.throw_exception_if_processing_interrupted()
+                    result = fg.run(previous, current, frame_index=step, stream_ptr=stream)
+                    yield self._rtx_rgb(torch.from_dlpack(result.image).clone())
+            # Preserve original endpoints when only interpolating.
+            yield self._rtx_rgb(current) if from_sr else frame.to(device)
+            previous = current
+
+    def _groups(self, images, size, device, nv, upscale, framegen, multiplier, ten_bit,
+                quality, strength, fg_quality, detect, intensity, saturation, pbar, timings):
+        width, height = size
+        sr = fg = stream = None
+        with ExitStack() as stack:
+            if "RTX" in (upscale, framegen):
+                stack.enter_context(torch.cuda.device(device))
+                index = torch.cuda.current_device()
+                # Both SDKs load on the default stream. Keep runs and copies on it too.
+                caller = torch.cuda.current_stream(device)
+                cuda_stream = torch.cuda.default_stream(device)
+                if caller != cuda_stream:
+                    cuda_stream.wait_stream(caller)
+                    stack.enter_context(torch.cuda.stream(cuda_stream))
+                stream = cuda_stream.cuda_stream
+                encoding = nv.ImageEncoding.RGB10A2 if ten_bit else nv.ImageEncoding.RGB8
+                if upscale == "RTX":
+                    sr = stack.enter_context(nv.VideoSuperRes(
+                        device=index, image_encoding=encoding, quality=nv.QualityLevel[quality], strength=strength))
+                    sr.output_width, sr.output_height = size
+                    sr.load()
+                if framegen == "RTX":
+                    fg = stack.enter_context(nv.VideoFrameGeneration(
+                        device=index, image_encoding=encoding, mode=nv.VideoFrameGeneration.Mode[fg_quality],
+                        automatic_shot_change_detection_enabled=detect))
+                    fg.input_width, fg.input_height = size
+                    fg.frame_multiplier = multiplier
+                    fg.load()
+                stack.callback(cuda_stream.synchronize)
+
+            scaled = stack.enter_context(closing(
+                self._scaled_frames(images, size, upscale, sr, device, ten_bit, stream)))
+            if fg is not None:
+                frames = self._rtx_frames(scaled, fg, multiplier, sr is not None, device, ten_bit, stream)
+            else:
+                frames = (self._rtx_rgb(frame) for frame in scaled) if sr is not None else scaled
+                if framegen == "RIFE":
+                    frames = self._rife_frames(frames, self._load_rife(), multiplier, height, width)
+            if frames is not scaled:
+                stack.enter_context(closing(frames))
+
+            while True:
+                started = time.perf_counter()
+                group = list(islice(frames, 4))
+                if not group:
+                    break
+                batch = torch.stack(group)
+                del group
+                now = time.perf_counter()
+                timings["Scaling and interpolation"] += now - started
+                pixels = self._finish_group(batch, intensity > 0, intensity, saturation)
+                timings["Finishing and transfer"] += time.perf_counter() - now
+                pbar.update(len(batch))
+                del batch
+                yield pixels
+                del pixels
+
+    def process(self, images=None, original_fps=24.0, upscale_method="Auto", upscale_by=1.3,
+                rtx_quality="ULTRA", rtx_strength=1.0, framegen_method="Auto", interpolate_by=1,
+                rtx_framegen_quality="HIGH", rtx_shot_detection=True, rtx_encoding="10-bit RGB",
+                grain_intensity=0.0, saturation_mix=0.25, compress=True, crf=18,
+                encoder_preset="medium", h264_profile="auto", video=None, audio_pass=None,
+                tone_reference=None, unique_id=None, encoding_method="Auto"):
+        started = time.perf_counter()
+        if not isinstance(interpolate_by, int) or not 1 <= interpolate_by <= 8:
+            raise ValueError("FrameGen multiplier must be an integer from 1 (off) to 8.")
+        if not 1.0 <= upscale_by <= 4.0:
+            raise ValueError("Upscale factor must be 1.00 (off) to 4.00.")
+        encoding_crf = crf if compress else 0
+        if encoding_method not in self._ENCODING_METHODS:
+            raise ValueError("Encoding method must be Auto, NVENC or libx264.")
+        if encoding_method == "NVENC" and encoding_crf == 0:
+            raise ValueError("For lossless encoding select Auto or libx264. "
+                             "To use NVENC, enable compression and set Encoding quality above 0.")
+        images, original_fps, audio_pass = self._source(
+            images, video, original_fps, audio_pass, encoding_crf, h264_profile)
+        multiplier = interpolate_by if len(images) > 1 else 1
+        device = comfy.model_management.get_torch_device()
+        upscale, framegen, nv = self._backends(device, upscale_method if upscale_by > 1 else "Off",
+                                               framegen_method if multiplier > 1 else "Off")
+        size = (images.shape[2], images.shape[1])
+        if upscale != "Off":
+            size = tuple(max(8, round(int(dim * upscale_by) / 8) * 8) for dim in size)
+
+        fps = float(original_fps) * multiplier
+        count = (len(images) - 1) * multiplier + 1
+        summary = (f"Upscale: {upscale} {upscale_by:g}x | FrameGen: {framegen} {multiplier}x | "
+                   f"Grain: {grain_intensity:g} | {size[0]}x{size[1]}, {count} frames at {fps:g} FPS")
+        logging.info("Lokken V2: %s", summary)
+        pbar = comfy.utils.ProgressBar(count + 1, node_id=unique_id)
+        pbar.update_absolute(0)
+        timings = {"Scaling and interpolation": 0.0, "Finishing and transfer": 0.0, "Encoding": 0.0}
+        groups = self._groups(images[..., :3], size, device, nv, upscale, framegen, multiplier,
+                              rtx_encoding == "10-bit RGB", rtx_quality, rtx_strength,
+                              rtx_framegen_quality, rtx_shot_detection, grain_intensity,
+                              saturation_mix, pbar, timings)
+        output, fps, stats = self._save(groups, fps, audio_pass, tone_reference, encoding_crf,
+                                        encoder_preset, h264_profile, pbar, timings, started,
+                                        encoding_method)
+        return output, fps, summary + "\n" + stats
 
 
 if PromptServer.instance is not None:

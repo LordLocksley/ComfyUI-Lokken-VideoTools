@@ -1,96 +1,132 @@
 # ComfyUI Lokken VideoTools
 
-One video post-processing node for ComfyUI: Lanczos upscaling, optional RIFE
-frame interpolation, adjustable film grain, automatic join tone matching, audio passthrough and H.264 encoding
-with configurable presets, profiles and CRF or lossless mode. Accepts video or
-image batches, supports selectable frame batching, and returns video, FPS and
-timing statistics. Derived from the Turbo Post Processing node in
-[Elvax Nodes](https://github.com/younestft/Elvax-nodes).
+**Video Post Processing V2 — Lokken** takes a video or image batch through
+upscaling, frame interpolation, film grain and H.264 encoding. Each effect is
+optional. V2 can use NVIDIA hardware or run without NVIDIA components.
 
-**RIFE interpolation requires Fill Nodes and its `rife49` model.** It supports
-frame-rate multiplication and optional dual-pass RIFE. Encoding, grain and
-Lanczos upscaling work without Fill Nodes.
+Existing workflows keep **Video Post Processing — Lokken** and its saved
+settings. You can use both nodes in the same installation.
 
-## Status and installation
+## Quick start
 
-Lokken VideoTools is published on [Comfy Registry](https://registry.comfy.org/nodes/lokken-videotools)
-and available through ComfyUI-Manager. Open Manager's custom-node list, search for
-**Lokken VideoTools**, install it, and restart ComfyUI. If the package is missing
-from the list, refresh the listing and check its filters.
+1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
+   to **2.0.0 or newer**. Restart ComfyUI and search for **Video Post Processing V2**.
+2. Connect `images` and set `original_fps` (default 24), or connect `video`
+   to use its frames, FPS and audio. If both are connected, the video wins.
+   An optional `audio_pass` replaces the soundtrack.
+3. Connect the `VIDEO` output to ComfyUI's **Save Video**. V2 also returns
+   the output FPS and a text summary of methods and timings.
 
-Alternatively, install manually by running the following from your
-`ComfyUI/custom_nodes/` directory:
+By default, V2 upscales **1.3×** and uses the **medium** preset at
+quality **18**. Frame generation and grain are off. For encoding alone, set
+`upscale_by` to **1.00** too.
+
+For a manual Git installation, run this from `ComfyUI/custom_nodes/` and
+restart ComfyUI. Choose one installation method to avoid duplicate nodes.
 
 ```sh
 git clone https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools.git
 ```
 
-Restart ComfyUI and search for **Video Post Processing — Lokken**.
-Registry publishing instructions are in [PUBLISHING.md](PUBLISHING.md).
+## Optional setup
 
-The internal node identifier is `LokkenVideoPostProcessing`, in category
-`Lokken/Video`. It can be installed alongside Elvax Nodes. Existing workflows
-using `ElvaxPostProcessing` continue to use Elvax; they are not migrated
-automatically.
+V2 uses the PyTorch, NumPy and PyAV packages supplied with ComfyUI. The
+default settings require no additional models. **Auto** chooses upscaling,
+interpolation and encoding independently. Check the console or the `stats`
+output to see which methods ran.
 
-## Usage
+| Feature | Auto preference | Alternative |
+| --- | --- | --- |
+| Upscaling | RTX Super Resolution on supported RTX hardware with NVIDIA VFX | CPU Lanczos |
+| Frame generation at 2×–8× | RTX Frame Generation on supported RTX 40 series or newer with NVIDIA VFX | Native RIFE 4.25, requires the model below |
+| Compressed H.264 | NVENC when available through PyAV and the NVIDIA driver | CPU libx264 |
 
-Connect a `VIDEO` or an `IMAGE` batch. A connected `VIDEO` supplies its own
-frames and frame rate and takes precedence over `images`. For an image batch,
-set `original_fps` to its intended frame rate. Optional `audio_pass` supplies
-audio; otherwise a video input's soundtrack is retained when available.
+**RTX effects.** Install [ComfyUI Nvidia VFX Nodes](https://github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes)
+in Manager and restart ComfyUI. This supplies the `nvidia-vfx` library.
+If RTX effects already work, skip this step. Lokken calls the library
+directly, so you don't need separate RTX nodes in the graph. NVENC works
+independently of this library.
 
-The processing order is Lanczos upscale, RIFE interpolation, optional film
-grain, then H.264 encoding. Disable the processing toggles you do not need.
-The node returns `VIDEO`, `FPS` and a timing summary. Connect `VIDEO` to
-ComfyUI's Save Video node.
+**RIFE interpolation.** Download [rife_v4.25.safetensors](https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/main/frame_interpolation/rife_v4.25.safetensors)
+(about 23 MB) into `ComfyUI/models/frame_interpolation/` and restart ComfyUI.
+Use this exact filename. V2 uses ComfyUI's native loader. You can skip the
+download if you use RTX interpolation or keep `interpolate_by` at **1**.
 
-| Setting | Meaning |
+**Without NVIDIA hardware**, choose Lanczos, RIFE if needed and libx264.
+AMD/ROCm support has yet to be verified on hardware.
+
+## V2 controls
+
+| Setting | How to use it |
 | --- | --- |
-| `upscale` / `upscale_by` | Enables native Lanczos spatial scaling and sets the scale factor. |
-| `interpolate` / `interpolate_by` | Enables RIFE frame interpolation and sets the frame-rate multiplier. Requires Fill Nodes and `rife49`. |
-| `dual_pass_rife` | Runs RIFE in both directions and combines the results, trading additional processing time and VRAM for potentially better interpolation. |
-| `original_fps` | Sets the source frame rate for image batches; a connected video supplies its own frame rate. |
-| `audio_pass` | Supplies audio for the output. If omitted, the source video's audio is retained when available. |
-| `tone_reference` | Optional encoded previous segment. Matches the opening brightness of the new segment to the reference tail during H.264 encoding. |
-| `encoder_preset` | `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, `slow`, `slower`, `veryslow`. Default: `medium`. Slower presets trade encoding time for compression efficiency. |
-| `h264_profile` | `auto`, `baseline`, `main`, `high`. Default: `auto`, leaving the profile constraint unset. A forced profile constrains allowed features; the actual profile can be lower when a preset disables those features. |
-| `compress` / `crf` | Compression is on by default at CRF 18. Disabling compression or setting CRF 0 uses the inherited encoder's lossless mode. That mode requires profile `auto`; forced profiles produce an error. |
-| `grain` | Enables random film grain. `grain_intensity` sets its amount; `saturation_mix` blends the inherited channel-weighted grain with shared green-channel noise. There is no fixed-seed control. |
-| `batching_mode` | `full sequence`, `normal (64)`, `low vram (16)` or `custom`. `custom_batch_size` is used only in custom mode. |
+| `upscale_method`, `upscale_by` | Choose Auto, RTX or Lanczos. **1.00** disables scaling. Both methods align scaled dimensions to multiples of 8, up to 4×. |
+| `rtx_quality`, `rtx_strength` | Choose an RTX upscaling preset from LOW to ULTRA. The HIGHBITRATE variants target clean sources. Strength controls enhancement. Use the scale multiplier to turn the effect off. |
+| `framegen_method`, `interpolate_by` | Choose Auto, RTX or RIFE. **1** disables interpolation. **2** turns 24 FPS into 48 FPS. With multiple frames, V2 inserts frames between consecutive inputs and preserves both endpoints. |
+| `rtx_framegen_quality`, `rtx_shot_detection` | Set RTX interpolation quality and let RTX detect scene cuts. These settings have no effect on RIFE. |
+| `rtx_encoding` | Choose 8-bit or 10-bit RGB between RTX effects. H.264 output remains 8-bit SDR. |
+| `grain_intensity`, `saturation_mix` | **0** intensity disables grain. Higher saturation mix adds more color variation. Grain is random and its pattern can differ across processing paths. |
+| `tone_reference` | Connect an encoded previous segment for automatic brightness matching. Leave it empty for a deliberate lighting change. |
 
-For matching segment exports, use the same frame geometry, frame rate, CRF,
-preset and profile on both encoders. The node retains the fork's four-frame
-encoding handoff and disk-backed temporary video output; it does not eliminate
-memory occupied by the input image batch. Temporary files remain alive while
-their video objects are retained, including by ComfyUI's cache.
+### H.264 settings
 
-Tone matching samples up to eight frames on each side of the join, measures
-the luma difference in low-motion, well-matched areas, and applies the signed
-correction to the incoming segment. It preserves chroma and frame timing. For
-joins with a deliberate change in lighting, leave the reference input empty.
+- **Encoding method** defaults to Auto. If NVENC cannot start, Auto logs
+  the reason and uses libx264. Explicit NVENC reports an error instead.
+  Errors after encoding starts stop the export.
+- **Encoding quality** (`crf`) controls the quality and file size tradeoff.
+  Lower values usually preserve more detail and produce larger files.
+  libx264 uses the value directly. NVENC adds 8 for CQ, capped at 51.
+  CRF 16, 18 and 20 map to CQ 24, 26 and 28. These are approximate matches.
+- **Encoding preset** controls speed versus compression efficiency. libx264
+  uses the selected name directly. NVENC uses the corresponding tier below.
+- **H.264 profile** defaults to `auto`. Choose `baseline`, `main` or `high`
+  only for a specific playback requirement.
+- **Lossless** requires Auto or libx264 and profile `auto`. Disable
+  `compress` or set quality to **0**. This preserves the frames after
+  conversion to 8-bit YUV 4:2:0. RGB conversion and chroma subsampling
+  still happen.
 
-The inherited timing summary tracks workflow start through a local
-`PromptServer.send_sync` wrapper. It forwards events to the existing handler.
+| Preset | ultrafast | superfast | veryfast | faster | fast | medium | slow | slower | veryslow |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| NVENC | P1 | P2 | P3 | P3 | P4 | P4 | P5 | P6 | P7 |
 
-## Requirements
+## Joining clips and memory use
 
-The node uses PyTorch, NumPy and PyAV supplied by ComfyUI. No additional pip
-packages or install scripts are added. The checked environment is ComfyUI
-0.42.0, PyTorch 2.14.1 and PyAV 17.0.1.
+For a join, feed the previous encoded `VIDEO` into the next node's
+`tone_reference`. The node samples up to eight frames on each side and
+uses stable areas to estimate a brightness correction for the incoming
+segment. It preserves chroma and timing. Use **Concatenate Video** to join
+the segments. Match the encoder, FPS, dimensions, quality, preset and
+profile across segments to help ComfyUI avoid a second encode.
 
-**RIFE interpolation only:** requires the `FL_RIFE` node from Fill Nodes and
-its `rife49` model. This dependency is accessed only when interpolation runs.
-Encoding, grain and Lanczos upscaling do not require Fill Nodes.
+V2 processes consecutive frames in small groups, so it avoids storing
+an entire upscaled or interpolated batch. Input frames can still occupy
+substantial RAM. A `VIDEO` input is decoded before processing. Temporary
+encoded segments stay on disk while their video objects are held, including
+by ComfyUI's cache. Encoding overlaps processing, so stage timings can add
+up to more than the elapsed time.
 
-## Development checks
+## Older workflows and troubleshooting
 
-See [tests/README.md](tests/README.md) for small CPU checks. Real GPU processing
-and model-backed RIFE interpolation require separate runtime testing.
+- **Missing V2 node.** Check the installed version, restart ComfyUI and
+  reload the workflow. The new ID is `LokkenVideoPostProcessingV2`.
+- **RTX unavailable.** Check the [NVIDIA setup requirements](https://github.com/Comfy-Org/ComfyUI_Nvidia_VFX_Nodes#requirements)
+  and restart after installation. Choose Lanczos or RIFE to bypass RTX.
+- **RIFE model missing.** Check the exact file and folder above. Auto can
+  select RIFE when RTX interpolation is unavailable. Set the multiplier to
+  1 to skip interpolation. Update ComfyUI if its native RIFE loader is missing.
+- **Original node.** `LokkenVideoPostProcessing` keeps Lanczos, libx264,
+  separate effect toggles and selectable batch sizes. Its optional
+  interpolation uses [Fill Nodes](https://github.com/filliptm/ComfyUI_Fill-Nodes)
+  and `rife49`, including the dual-pass option. V2 does not require Fill Nodes.
+  Elvax workflows still use their original Elvax node.
+
+See the [changelog](CHANGELOG.md), [development checks](https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools/blob/main/tests/README.md)
+and [publishing instructions](PUBLISHING.md). The inherited workflow timer
+forwards events through a local `PromptServer.send_sync` wrapper.
 
 ## Attribution and license
 
-The copied backend and frontend originate in **Elvax Nodes**, maintained by
+The original backend and frontend derive from **Elvax Nodes**, maintained by
 [younestft](https://github.com/younestft/Elvax-nodes), and its contributors.
 Our H.264 preset/profile controls are also available in the
 [upstream pull request](https://github.com/younestft/Elvax-nodes/pull/1).
@@ -99,17 +135,8 @@ The inherited grain routine is credited to **Fast Film Grain by Jean Thompson
 (VRGameDevGirl)**. It is covered here by the historical AGPLv3 source grant
 identified in [NOTICE.md](NOTICE.md).
 
-ComfyUI's native Lanczos scaler is called at runtime. Optional RIFE interpolation
-calls `FL_RIFE` from **Fill Nodes by filliptm**. Their implementations and model
-weights are not bundled; those projects retain their own licenses.
-
-Elvax-derived portions and Lokken's original additions use **GPL-3.0-or-later**;
-the grain-derived portion uses **AGPL-3.0-only**. They are distributed together
-under GPLv3 section 13, with AGPLv3's network-interaction requirements applying
-to the combination. Both applicable license texts are included:
-[GPLv3](LICENSE) and [AGPLv3](LICENSE-AGPL-3.0.txt).
-
-See [NOTICE.md](NOTICE.md) for the per-component scope, preserved notices and
-dated modifications. This covers this repository's code; it does not relicense
-the wider Elvax pack, ComfyUI, Fill Nodes or their models. No endorsement by
-the original authors is implied.
+The Elvax-derived code and Lokken additions use **GPL-3.0-or-later**. The
+grain-derived portion uses **AGPL-3.0-only**. Both nodes use that routine.
+See [NOTICE.md](NOTICE.md) for the combined terms, dated changes and credits.
+Both [GPLv3](LICENSE) and [AGPLv3](LICENSE-AGPL-3.0.txt) are included.
+External libraries and model weights retain their own licenses.

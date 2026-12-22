@@ -1,16 +1,17 @@
 # Attribution and license scope
 
-This notice concerns only the standalone Turbo Post Processing extraction in
-ComfyUI Lokken VideoTools. No other Elvax nodes are included.
+This notice covers the original Lokken node derived from Turbo Post Processing
+and the V2 node that shares its finishing and encoding code. No other Elvax
+nodes are included.
 
 ## Included code
 
 | Portion | Origin and applicable terms |
 | --- | --- |
-| Post-processing backend, excluding the grain-derived portion | Elvax Nodes `nodes/post_processing.py`; GPL-3.0-or-later, as declared by the upstream README. |
-| Frontend controls | Elvax Nodes `web/post_processing.js`; GPL-3.0-or-later. |
+| Inherited post-processing backend, excluding the grain-derived portion | Elvax Nodes `nodes/post_processing.py`, GPL-3.0-or-later, as declared by the upstream README. |
+| Original node's frontend controls | Elvax Nodes `web/post_processing.js`, GPL-3.0-or-later. |
 | Grain-derived portion (`PostProcessing._grain_chunk`) | Elvax credits Fast Film Grain from Jean Thompson (VRGameDevGirl). The corresponding channel-weighted Gaussian-grain routine is present in the historical AGPLv3 source linked below. AGPL-3.0-only applies to this portion. |
-| Lokken registration, tests and modifications | Copyright (C) 2026 LordLocksley; GPL-3.0-or-later, subject to the combined-work terms below. |
+| Lokken registration, V2 processing, tests and modifications | Copyright (C) 2026 LordLocksley, GPL-3.0-or-later, subject to the combined-work terms below. |
 
 Sources:
 
@@ -41,13 +42,22 @@ functionality is included or credited as part of this extraction.
 
 ## Runtime references, not bundled source
 
-- [ComfyUI / Comfy Org](https://github.com/Comfy-Org/ComfyUI): native Lanczos
-  scaling and video containers are called through ComfyUI's existing APIs.
+- [ComfyUI / Comfy Org](https://github.com/Comfy-Org/ComfyUI) supplies Lanczos
+  scaling, video containers and the native RIFE loader and model implementation.
+- V2 accesses NVIDIA effects through [nvidia-vfx](https://pypi.org/project/nvidia-vfx/)
+  and uses [PyAV](https://pyav.org/) and FFmpeg for H.264 encoding.
 - [Fill Nodes / filliptm](https://github.com/filliptm/ComfyUI_Fill-Nodes):
-  optional `FL_RIFE` interpolation and `rife49` loading are accessed at runtime.
+  the original node uses `FL_RIFE` and `rife49` for optional interpolation.
 
-No ComfyUI implementation, Fill Nodes implementation or RIFE model weights are
-redistributed in this repository. Their own licenses remain applicable to them.
+These runtime projects, SDKs and model weights are distributed separately
+under their own terms.
+
+## Modifications — 2026-12-23
+
+LordLocksley added `LokkenVideoPostProcessingV2`, small-group processing,
+optional NVIDIA effects, native RIFE integration and a choice of H.264
+encoders. Both nodes share the grain routine, tone matching and temporary
+segment handling. The custom frontend still applies only to the original node.
 
 ## Modifications — 2026-10-21
 

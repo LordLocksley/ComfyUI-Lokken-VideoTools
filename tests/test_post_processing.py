@@ -3,6 +3,7 @@
 # Created 2026-10-21. See LICENSE and NOTICE.md.
 
 """Small CPU checks using ComfyUI's real video implementation; no model loading."""
+import gc
 import importlib.util
 import inspect
 import io
@@ -11,11 +12,14 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.argv = [sys.argv[0], '--cpu']
 sys.path.insert(0, os.environ['COMFYUI_PATH'])
+
+import comfy.options
+comfy.options.enable_args_parsing()  # Honor --cpu before ComfyUI imports its CLI settings.
 
 import av
 import torch
@@ -37,6 +41,7 @@ def load_pack(name):
 
 PACK = load_pack('lokken_video_tools_check')
 Node = PACK.NODE_CLASS_MAPPINGS['LokkenVideoPostProcessing']
+V2 = PACK.NODE_CLASS_MAPPINGS['LokkenVideoPostProcessingV2']
 
 
 class PostProcessingChecks(unittest.TestCase):
@@ -60,7 +65,7 @@ class PostProcessingChecks(unittest.TestCase):
                     [bytes(packet) for packet in container.demux(video=0) if packet.size])
 
     def test_registration_and_medium_defaults(self):
-        self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS), ['LokkenVideoPostProcessing'])
+        self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS), ['LokkenVideoPostProcessing', 'LokkenVideoPostProcessingV2'])
         self.assertEqual(PACK.NODE_DISPLAY_NAME_MAPPINGS['LokkenVideoPostProcessing'],
                          'Video Post Processing — Lokken')
         schema = Node.INPUT_TYPES()['required']
@@ -121,6 +126,193 @@ class PostProcessingChecks(unittest.TestCase):
         with av.open(io.BytesIO(output.getvalue())) as container:
             self.assertEqual(len(container.streams.audio), 1)
             self.assertEqual(sum(1 for _ in container.decode(video=0)), 10)
+
+    def test_v2_defaults_and_off_values(self):
+        from comfy import model_management
+        self.assertEqual(model_management.get_torch_device().type, 'cpu')
+        controls = V2.INPUT_TYPES()['required']
+        for key, spec in controls.items():
+            self.assertEqual(spec[1].get("default", spec[0][0]),
+                             inspect.signature(V2.process).parameters[key].default)
+        self.assertEqual(controls['crf'][1]['display_name'], 'Encoding quality')
+        methods, options = V2.INPUT_TYPES()['optional']['encoding_method']
+        self.assertEqual(methods, ['Auto', 'NVENC', 'libx264'])
+        self.assertEqual(options['default'], 'Auto')
+        self.assertNotIn('encoding_method', Node.INPUT_TYPES()['optional'])
+        with patch.object(V2, '_load_rife', side_effect=AssertionError('RIFE disabled')), \
+             patch.object(V2, '_grain_chunk', side_effect=AssertionError('Grain disabled')):
+            result, fps, stats = V2().process(images=self.images, upscale_by=1, encoding_method='libx264')
+            self.assertEqual(self.packets(result), self.packets(self.encode()))
+            self.assertEqual(fps, 24)
+            self.assertIn('FrameGen: Off', stats)
+            self.assertIn('libx264 medium CRF 18', stats)
+            upscaled, _, stats = V2().process(images=self.images, encoding_method='libx264')
+            self.assertIn('Upscale: Lanczos', stats)
+            self.assertEqual(upscaled.get_dimensions(), (64, 40))
+            self.assertEqual(upscaled.get_frame_count(), 5)
+
+    def test_v2_lossless_and_encoder_errors(self):
+        for settings in ({'crf': 0}, {'compress': False}):
+            video, _, stats = V2().process(images=self.images, upscale_by=1, **settings)
+            self.assertIn('libx264 medium CRF 0', stats)
+            self.assertEqual(self.packets(video), self.packets(self.encode(compress=False)))
+            with self.assertRaisesRegex(ValueError, 'lossless'):
+                V2().process(images=self.images, encoding_method='NVENC', **settings)
+        with self.assertRaisesRegex(ValueError, 'Encoding method'):
+            V2().process(images=self.images, encoding_method='unknown')
+
+    def test_v2_auto_retries_only_at_encoder_start(self):
+        real_open = av.open
+        expected = self.packets(self.encode())
+        for method in ('Auto', 'NVENC'):
+            for missing_codec in (True, False):
+                first = MagicMock()
+                add = first.__enter__.return_value.add_stream
+                if missing_codec:
+                    add.side_effect = av.codec.codec.UnknownCodecError('h264_nvenc')
+                else:
+                    add.return_value.codec_context.open.side_effect = av.error.ExternalError(1, 'no driver')
+
+                def open_output(*args, **kwargs):
+                    return real_open(*args, **kwargs) if first.__enter__.called else first
+
+                with patch.object(av, 'open', side_effect=open_output) as attempted:
+                    if method == 'NVENC':
+                        with self.assertRaisesRegex(RuntimeError, 'NVENC could not start'):
+                            V2().process(images=self.images, upscale_by=1, encoding_method=method)
+                        self.assertEqual(attempted.call_count, 1)
+                    else:
+                        with self.assertLogs(level='WARNING'):
+                            video, _, stats = V2().process(images=self.images, upscale_by=1)
+                        self.assertIn('libx264 medium CRF 18', stats)
+                self.assertEqual(add.call_args.args[0], 'h264_nvenc')
+                first.__exit__.assert_called_once()
+                if method == 'Auto':
+                    self.assertEqual(self.packets(video), expected)
+
+        with patch.object(av, 'open') as attempted:
+            stream = attempted.return_value.__enter__.return_value.add_stream.return_value
+            stream.encode.side_effect = av.error.ExternalError(1, 'encode failed')
+            with self.assertRaisesRegex(av.error.ExternalError, 'encode failed'):
+                V2().process(images=self.images, upscale_by=1)
+            self.assertEqual(attempted.call_count, 1)
+            self.assertEqual(stream.options['preset'], 'p4')
+            self.assertEqual(stream.options['cq'], '26')
+
+    def test_v2_optional_backends_and_errors(self):
+        for multiplier in [0, 9]:
+            with self.assertRaisesRegex(ValueError, 'multiplier'):
+                V2().process(images=self.images, interpolate_by=multiplier)
+        with self.assertRaisesRegex(RuntimeError, 'ComfyUI Nvidia VFX Nodes'):
+            V2().process(images=self.images, upscale_method='RTX')
+        with patch('folder_paths.get_full_path', return_value=None):
+            with self.assertRaisesRegex(FileNotFoundError, 'rife_v4.25.safetensors'):
+                V2().process(images=self.images, interpolate_by=2)
+        with self.assertRaisesRegex(ValueError, 'auto'):
+            V2().process(images=self.images, compress=False, h264_profile="high")
+
+    def test_v2_queue_checks_without_loading_models(self):
+        check = V2.VALIDATE_INPUTS
+        with patch('folder_paths.get_full_path', return_value=None) as lookup:
+            self.assertIs(check('Auto', 1.3, 'Auto', 1), True)
+            self.assertIs(check('RTX', 1, 'RIFE', 1), True)
+            self.assertIs(check('RTX', None, 'RIFE', None), True)
+            self.assertIs(check(None, 1.3, None, 2), True)
+            lookup.assert_not_called()
+            self.assertIn('ComfyUI Nvidia VFX Nodes', check('RTX', 1.3, 'Auto', 1))
+            self.assertIn('ComfyUI Nvidia VFX Nodes', check('Auto', 1, 'RTX', 2))
+            for method in ('Auto', 'RIFE'):
+                self.assertIn(V2._RIFE_URL, check('Lanczos', 1.3, method, 2))
+        with patch.object(V2, '_rife_loader') as loader:
+            self.assertIs(check('Auto', 1, 'RIFE', 2), True)
+            loader.return_value.execute.assert_not_called()
+        for key, value in [('upscale_method', 'unknown'), ('upscale_by', 4.1),
+                           ('framegen_method', 'unknown'), ('interpolate_by', 9)]:
+            self.assertIn(key, check(**{key: value}))
+
+    def test_rtx_uses_default_stream_for_both_effects(self):
+        nv = MagicMock()
+        sr = nv.VideoSuperRes.return_value.__enter__.return_value
+        fg = nv.VideoFrameGeneration.return_value.__enter__.return_value
+        sr.run.return_value.image = fg.run.return_value.image = torch.zeros(3, 32, 48)
+        with patch.object(torch, 'cuda') as cuda:
+            default = cuda.default_stream.return_value
+            default.cuda_stream = 0
+            groups = V2()._groups(self.images[:2], (48, 32), torch.device('cpu'), nv,
+                                  'RTX', 'RTX', 2, False, 'ULTRA', 1, 'HIGH', True,
+                                  0, 0.25, MagicMock(), {'Scaling and interpolation': 0, 'Finishing and transfer': 0})
+            self.assertEqual(len(torch.cat(list(groups))), 3)
+            default.wait_stream.assert_called_once_with(cuda.current_stream.return_value)
+            cuda.stream.assert_called_once_with(default)
+            default.synchronize.assert_called_once()
+            for effect in (sr, fg):
+                effect.load.assert_called_once_with()
+                self.assertEqual(effect.run.call_args.kwargs['stream_ptr'], 0)
+
+    def test_join_keeps_files_after_releasing_both_wrappers(self):
+        from comfy_extras.nodes_video import ConcatenateVideo
+
+        first = Node().process(images=self.images, upscale=False, interpolate=False, grain=False)[0]
+        second, _, stats = V2().process(images=self.images, upscale_by=1, tone_reference=first,
+                                        encoding_method='libx264')
+        self.assertIn("Join tone correction:", stats)
+        audio = {'waveform': torch.zeros((1, 2, 20000)), 'sample_rate': 48000}
+        result = ConcatenateVideo.execute({'video0': [first], 'video1': [second]},
+                                          codec=['h264'], complete_audio=[audio])[0]
+        paths = [Path(segment.get_stream_source()) for segment in result.videos]
+        del first, second
+        gc.collect()
+        self.assertTrue(all(path.exists() for path in paths))
+        target = io.BytesIO()
+        with patch.object(InputImpl.VideoFromFile, '_save_transcoded', side_effect=AssertionError('Re-encoded')):
+            result.save_to(target, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264)
+        with av.open(io.BytesIO(target.getvalue())) as container:
+            self.assertEqual(len(container.streams.audio), 1)
+            self.assertEqual(sum(1 for _ in container.decode(video=0)), 10)
+        del result
+        gc.collect()
+        self.assertFalse(any(path.exists() for path in paths))
+
+    def test_rife_batch_reduction_keeps_order_across_pairs(self):
+        from comfy import model_management
+
+        calls = []
+
+        class FakeRife:
+            pad_align = 1
+
+            def memory_used_forward(self, shape, dtype):
+                return 0
+
+            def extract_features(self, frame):
+                return frame
+
+            def __call__(self, left, right, timestep, cache):
+                calls.append(len(left))
+                if len(left) > 3:
+                    raise model_management.OOM_EXCEPTION("simulated OOM")
+                return left.lerp(right, timestep)
+
+        patcher = SimpleNamespace(model=FakeRife(), load_device=torch.device("cpu"),
+                                  model_dtype=lambda: torch.float32)
+        frames = torch.tensor([0., .5, 1.]).view(3, 1, 1, 1).expand(3, 2, 2, 3)
+        with patch.object(model_management, 'load_models_gpu'), \
+             patch.object(model_management, 'soft_empty_cache') as clear:
+            out = torch.stack(list(V2._rife_frames(frames, patcher, 8, 2, 2)))
+            clear.assert_called_once()
+        self.assertEqual(calls, [7, 3, 3, 1, 3, 3, 1])
+        self.assertTrue(torch.equal(out[:, 0, 0, 0], torch.linspace(0, 1, 17)))
+
+    def test_v2_worker_failure_and_interruption(self):
+        with patch.object(V2, '_encode_video', side_effect=RuntimeError('worker failed')):
+            with self.assertRaisesRegex(RuntimeError, 'worker failed'):
+                V2().process(images=self.images, upscale_by=1)
+        with patch('comfy.model_management.throw_exception_if_processing_interrupted',
+                   side_effect=InterruptedError('stopped')):
+            with self.assertRaisesRegex(InterruptedError, 'stopped'):
+                V2().process(images=self.images, upscale_by=1)
+        self.assertEqual(V2().process(images=self.images, upscale_by=1,
+                                     encoding_method='libx264')[0].get_frame_count(), 5)
 
     def test_timing_hook_forwards_existing_handler(self):
         calls = []

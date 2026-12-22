@@ -1,7 +1,7 @@
 # Publishing to Comfy Registry
 
-`lokken-videotools` version `1.0.0` is published under publisher `lokken` and
-available through ComfyUI-Manager. These instructions cover future releases.
+Publish `lokken-videotools` under publisher `lokken`. Read the version from
+`pyproject.toml` and confirm the intended changes in `CHANGELOG.md`.
 
 ## Preparation
 
@@ -33,15 +33,19 @@ as shown below.
 
 1. Update the version in `pyproject.toml` and confirm the intended publisher and
    package name. Registry identifiers cannot be changed after creation. Use a new
-   version for each release; the existing `1.0.0` archive is not replaced.
-2. Run the bounded checks in [tests/README.md](tests/README.md), then commit and
-   push the intended source. Review `git status --short` for unexpected files.
-   The CLI's generated `node.zip` need not be committed.
-3. In this repository's directory, run:
+   version for each release. An existing Registry archive cannot be replaced.
+2. Run the [bounded checks](https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools/blob/main/tests/README.md)
+   from the source checkout. Run `python -m comfy_cli node pack` to inspect
+   the local archive without uploading. Review `git status --short` and
+   exclude the generated `node.zip` from the commit. Commit and push the
+   reviewed source before publishing.
+3. Use the current release section from `CHANGELOG.md` as the Registry
+   changelog. From the reviewed repository directory in PowerShell, run
 
    ```powershell
    $env:COMFY_NO_TELEMETRY = '1'
-   python -m comfy_cli node publish
+   $notes = ((Get-Content -Raw -Encoding utf8 CHANGELOG.md) -split '(?m)^## ', 3)[1].Trim()
+   python -m comfy_cli node publish --changelog $notes
    ```
 
 4. Enter the Registry PAT at the hidden prompt. Do not put it in a command,
@@ -66,8 +70,8 @@ license texts remain included. Tests remain available in the public Git reposito
 The metadata records both GPL and AGPL obligations. See [NOTICE.md](NOTICE.md)
 for their component scope. Do not replace this with GPL-only metadata.
 
-The standalone node has a distinct identifier and exposes encoder controls absent
-from the original upstream node. Future releases remain subject to Registry checks.
+The original and V2 nodes have distinct identifiers. Preserve both registrations
+so existing workflows can still load.
 
 Official references: [publishing](https://docs.comfy.org/registry/publishing),
 [metadata](https://docs.comfy.org/registry/specifications), and

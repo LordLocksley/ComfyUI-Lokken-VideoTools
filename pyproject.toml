@@ -1,7 +1,7 @@
 [project]
 name = "lokken-videotools"
-version = "1.2.0"
-description = "Video post-processing for ComfyUI: Lanczos upscaling, optional RIFE frame interpolation (Fill Nodes required), adjustable film grain, automatic join tone matching, audio passthrough, configurable H.264 presets/profiles and CRF or lossless encoding, with selectable frame batching. Accepts video or image batches; outputs video, FPS and timing statistics."
+version = "2.0.0"
+description = "Process videos or image batches in small groups with RTX or Lanczos upscaling, RTX or RIFE frame interpolation, film grain, join tone matching and audio passthrough. Encode H.264 with NVENC or libx264, with adjustable quality, presets, profiles and a lossless option. Includes the original Lokken node for existing workflows."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later AND AGPL-3.0-only" }
 dependencies = []

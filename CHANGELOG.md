@@ -1,3 +1,14 @@
+## 2.0.0
+
+Added **Video Post Processing V2 — Lokken**. Existing workflows keep the original node and its controls.
+
+- Upscale with NVIDIA RTX or CPU Lanczos. Generate intermediate frames at 2×–8× with RTX or native ComfyUI RIFE 4.25.
+- Process frames in small groups through film grain and encoding to limit additional memory use.
+- Choose Auto, NVENC or libx264 for H.264. Auto tries hardware encoding first and uses libx264 if NVENC cannot start. Lossless uses libx264.
+- Keep audio passthrough, automatic join tone matching and timing statistics. Both nodes now keep temporary segments available when ComfyUI joins videos.
+
+No new mandatory dependencies. For RTX effects, install ComfyUI Nvidia VFX Nodes in Manager. For RIFE, see the [model download and setup](https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools#optional-setup). Interpolation and grain are off by default in V2.
+
 ## 1.2.0
 
 H.264 encoding now uses frame threading to improve MP4 startup and seeking in VLC with hardware decoding enabled. The fix applies to new exports using ComfyUI's Save Video.
