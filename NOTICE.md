@@ -1,8 +1,8 @@
 # Attribution and license scope
 
 This notice covers the original Lokken node derived from Turbo Post Processing
-and the V2 node that shares its finishing and encoding code. No other Elvax
-nodes are included.
+and the V2 node that shares its finishing and encoding code. It also covers
+the independent Lokken video file picker. No other Elvax nodes are included.
 
 ## Included code
 
@@ -11,7 +11,7 @@ nodes are included.
 | Inherited post-processing backend, excluding the grain-derived portion | Elvax Nodes `nodes/post_processing.py`, GPL-3.0-or-later, as declared by the upstream README. |
 | Original node's frontend controls | Elvax Nodes `web/post_processing.js`, GPL-3.0-or-later. |
 | Grain-derived portion (`PostProcessing._grain_chunk`) | Elvax credits Fast Film Grain from Jean Thompson (VRGameDevGirl). The corresponding channel-weighted Gaussian-grain routine is present in the historical AGPLv3 source linked below. AGPL-3.0-only applies to this portion. |
-| Lokken registration, V2 processing, tests and modifications | Copyright (C) 2026 LordLocksley, GPL-3.0-or-later, subject to the combined-work terms below. |
+| Lokken registration, V2 processing, video file picker, tests and modifications | Copyright (C) 2026 LordLocksley, GPL-3.0-or-later, subject to the combined-work terms below. |
 
 Sources:
 
@@ -48,6 +48,8 @@ functionality is included or credited as part of this extraction.
   and uses [PyAV](https://pyav.org/) and FFmpeg for H.264 encoding.
 - [Fill Nodes / filliptm](https://github.com/filliptm/ComfyUI_Fill-Nodes):
   the original node uses `FL_RIFE` and `rife49` for optional interpolation.
+- [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)
+  supplies optional directory listings and video previews for the picker.
 
 These runtime projects, SDKs and model weights are distributed separately
 under their own terms.
@@ -56,8 +58,10 @@ under their own terms.
 
 LordLocksley added `LokkenVideoPostProcessingV2`, small-group processing,
 optional NVIDIA effects, native RIFE integration and a choice of H.264
-encoders. Both nodes share the grain routine, tone matching and temporary
-segment handling. The custom frontend still applies only to the original node.
+encoders. Both processing nodes share the grain routine, tone matching and temporary
+segment handling. The original node keeps its custom controls.
+
+LordLocksley added `LokkenVideoFilePicker` and its separate frontend in 2.0.1.
 
 ## Modifications — 2026-10-21
 

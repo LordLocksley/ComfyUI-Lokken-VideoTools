@@ -4,12 +4,36 @@
 
 from .post_processing import PostProcessing, PostProcessingV2
 
+
+class VideoFilePicker:
+    """Keep browsing and preview in the frontend. The loader owns decoding."""
+
+    CATEGORY = "Lokken/Video"
+    FUNCTION = "pick"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("path",)
+    DESCRIPTION = (
+        "Choose a video on the ComfyUI server or paste its path. Browse and Preview "
+        "use VideoHelperSuite. Only the path is saved and passed to the loader."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        options = {"default": "", "multiline": False, "dynamicPrompts": False}
+        return {"required": {"path": ("STRING", options)}}
+
+    def pick(self, path):
+        return (path.strip().strip('"'),)
+
+
 NODE_CLASS_MAPPINGS = {
+    "LokkenVideoFilePicker": VideoFilePicker,
     "LokkenVideoPostProcessing": PostProcessing,
     "LokkenVideoPostProcessingV2": PostProcessingV2,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "LokkenVideoFilePicker": "Video File Picker — Lokken",
     "LokkenVideoPostProcessing": "Video Post Processing — Lokken",
     "LokkenVideoPostProcessingV2": "Video Post Processing V2 — Lokken",
 }

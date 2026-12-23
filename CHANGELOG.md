@@ -1,3 +1,7 @@
+## 2.0.1
+
+Added **Video File Picker — Lokken** with manual path entry and optional VideoHelperSuite browsing and preview. The picker passes a path to the loader without copying the source file. Both processing nodes are unchanged.
+
 ## 2.0.0
 
 Added **Video Post Processing V2 — Lokken**. Existing workflows keep the original node and its controls.

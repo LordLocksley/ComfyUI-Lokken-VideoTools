@@ -5,12 +5,16 @@ upscaling, frame interpolation, film grain and H.264 encoding. Each effect is
 optional. V2 can use NVIDIA hardware or run without NVIDIA components.
 
 Existing workflows keep **Video Post Processing — Lokken** and its saved
-settings. You can use both nodes in the same installation.
+settings. You can use both processing nodes in the same installation.
+
+**Video File Picker — Lokken** (2.0.1) sends a local video path to a loader.
+It works independently of the processing nodes.
 
 ## Quick start
 
 1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
-   to **2.0.0 or newer**. Restart ComfyUI and search for **Video Post Processing V2**.
+   to **2.0.0 or newer** for the V2 processor or **2.0.1 or newer** for the picker.
+   Restart ComfyUI and search for **Video Post Processing V2** or **Video File Picker**.
 2. Connect `images` and set `original_fps` (default 24), or connect `video`
    to use its frames, FPS and audio. If both are connected, the video wins.
    An optional `audio_pass` replaces the soundtrack.
@@ -27,6 +31,18 @@ restart ComfyUI. Choose one installation method to avoid duplicate nodes.
 ```sh
 git clone https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools.git
 ```
+
+## Video file picker
+
+Connect **path** to a loader that accepts a filename, such as **Load Video
+(Path)** from VideoHelperSuite. Paste a path on the ComfyUI server or use
+**Browse**. To switch drives, enter a folder such as `G:/` and click **Go**.
+Double-click a file to select it. No copy is uploaded.
+
+**Browse** and **Preview** use [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite)
+and respect its folder access settings. Preview uses FFmpeg and starts off
+each time the workflow opens. Only the path is saved. Clear it before sharing
+a workflow if it contains private information. Manual entry works without VHS.
 
 ## Optional setup
 
@@ -136,7 +152,7 @@ The inherited grain routine is credited to **Fast Film Grain by Jean Thompson
 identified in [NOTICE.md](NOTICE.md).
 
 The Elvax-derived code and Lokken additions use **GPL-3.0-or-later**. The
-grain-derived portion uses **AGPL-3.0-only**. Both nodes use that routine.
+grain-derived portion uses **AGPL-3.0-only**. Both processing nodes use that routine.
 See [NOTICE.md](NOTICE.md) for the combined terms, dated changes and credits.
 Both [GPLv3](LICENSE) and [AGPLv3](LICENSE-AGPL-3.0.txt) are included.
 External libraries and model weights retain their own licenses.

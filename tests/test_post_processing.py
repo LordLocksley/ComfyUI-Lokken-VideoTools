@@ -65,7 +65,15 @@ class PostProcessingChecks(unittest.TestCase):
                     [bytes(packet) for packet in container.demux(video=0) if packet.size])
 
     def test_registration_and_medium_defaults(self):
-        self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS), ['LokkenVideoPostProcessing', 'LokkenVideoPostProcessingV2'])
+        self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS),
+                         ['LokkenVideoFilePicker', 'LokkenVideoPostProcessing', 'LokkenVideoPostProcessingV2'])
+        self.assertEqual(PACK.NODE_DISPLAY_NAME_MAPPINGS['LokkenVideoFilePicker'], 'Video File Picker — Lokken')
+        picker = PACK.NODE_CLASS_MAPPINGS['LokkenVideoFilePicker']
+        self.assertEqual(list(picker.INPUT_TYPES()['required']), ['path'])
+        self.assertEqual(picker.RETURN_TYPES, ('STRING',))
+        pick = getattr(picker(), picker.FUNCTION)
+        self.assertEqual(pick(''), ('',))
+        self.assertEqual(pick(' "G:/My Clips/scene #1.mp4" '), ('G:/My Clips/scene #1.mp4',))
         self.assertEqual(PACK.NODE_DISPLAY_NAME_MAPPINGS['LokkenVideoPostProcessing'],
                          'Video Post Processing — Lokken')
         schema = Node.INPUT_TYPES()['required']
