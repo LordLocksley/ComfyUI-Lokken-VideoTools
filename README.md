@@ -48,12 +48,18 @@ An empty stack passes the model through unchanged.
 
 | Mode | How the node applies each active row |
 | --- | --- |
-| **Auto** (default) | Inspect each target. Merge ordinary FP32, FP16 and BF16 weights. Apply a separate branch to ComfyUI quantized tensors and FP8 weights. |
+| **Auto** (default) | Merge FP32, FP16 and BF16 linear weights and compatible standalone 2D parameters. Bypass quantized and FP8 linear weights. |
 | **Merge** | Use ComfyUI's standard model loader in row order, including its handling of unmatched keys and other adapter formats. Quantized weights may be requantized. |
 | **Bypass** | Run the low-rank contribution alongside each supported linear layer, keeping the underlying weights unchanged. |
 
-Auto and Bypass accept standard model-only linear LoRAs with two matrices
-and optional alpha. Unmatched keys, text-encoder tensors, partial weight
+Auto and Bypass accept standard model-only LoRA pairs with optional alpha.
+Some models read parameters such as scale and shift tables directly. These
+have no linear forward pass for Bypass to hook, so forced Bypass stops the
+stack. Auto applies the LoRA to a temporary copy of each floating-point
+table and restores the original on unload. This costs extra memory for
+the copies. Both modes reject quantized standalone parameters.
+
+Unmatched keys, text-encoder tensors, partial weight
 slices, DoRA, convolutional tensors and direct replacements can stop the
 stack. Check the indicated file and model. Choose Merge explicitly for
 native handling. The node does not change patches already present upstream.

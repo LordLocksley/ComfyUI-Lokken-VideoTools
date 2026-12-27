@@ -174,6 +174,54 @@ class StackTests(unittest.TestCase):
                         model.unpatch_model()
                 self.assertTrue(torch.equal(saved.view(torch.uint8), layer.weight._qdata.view(torch.uint8)))
 
+    @torch.inference_mode()
+    def test_auto_stacked_parent_table_and_quantized_linear_restore(self):
+        parent = self.base.model.diffusion_model
+        original = nn.Parameter(torch.randn(16, 256), requires_grad=False)
+        parent.table = original
+        saved = original.clone()
+        q = QuantizedTensor.from_float(parent.left.weight.detach(), "TensorWiseINT8Layout")
+        parent.left.weight = nn.Parameter(q, requires_grad=False)
+        a = self.pair(3, "table", alpha=6)
+        b = self.pair(2, "table")
+        first = self.row({**a, **self.pair(2), **self.pair(3, "right")}, -0.5)
+        second = self.row(b, 0.25, "second.safetensors")
+        down, up, _ = a.values()
+        expected = saved - up @ down
+        down, up = b.values()
+        both = expected + 0.25 * (up @ down)
+        one, report = self.apply("Auto", first)
+        self.assertIn("3 matched, 2 merged, 1 bypassed", report)
+        self.assertEqual(list(one.patches), ["diffusion_model.right.weight"])
+        self.assertIn("diffusion_model.left.forward", one.object_patches)
+        stacked, _ = self.apply("Auto", first, second)
+        chained, _ = self.apply("Auto", second, model=one)
+        for model, target in ((one, expected), (stacked, both), (chained, both), (one, expected)):
+            self.assertIs(parent.table, original)
+            model.patch_model(CPU)
+            try:
+                torch.testing.assert_close(parent.table, target, rtol=1e-5, atol=1e-6)
+            finally:
+                model.unpatch_model(CPU)
+            self.assertIs(parent.table, original)
+            self.assertTrue(torch.equal(original, saved))
+
+    def test_standalone_parameter_errors(self):
+        parent = self.base.model.diffusion_model
+        parent.table = nn.Parameter(torch.zeros(16, 256))
+        row = self.row({**self.pair(3), **self.pair(2, "table")})
+        with self.assertRaisesRegex(ValueError, r"row 1 .*Forced Bypass.*diffusion_model.table.*"
+                                                r"no linear forward pass.*Auto.*quantized"):
+            self.apply("Bypass", row)
+        parent.table = nn.Parameter(torch.zeros(256, 16))
+        with self.assertRaisesRegex(ValueError, "incompatible LoRA dimensions"):
+            self.apply("Auto", row)
+        parent.table = nn.Parameter(torch.zeros(16, 256, dtype=torch.float8_e4m3fn), requires_grad=False)
+        for mode in ("Auto", "Bypass"):
+            with self.assertRaisesRegex(ValueError, "quantized standalone"):
+                self.apply(mode, row)
+        self.assertFalse(self.base.patches or self.base.object_patches)
+
     def test_reject_partial_or_invalid(self):
         for mode in ("Auto", "Bypass"):
             for data in ({**self.pair(3), **self.pair(2, "wrong")},

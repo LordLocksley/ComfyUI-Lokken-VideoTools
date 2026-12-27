@@ -2,7 +2,7 @@
 
 Added **Lokken Power LoRA Loader**. Stack model LoRAs with individual strengths, toggles, search and reordering. Auto bypasses quantized linear weights and merges ordinary floating-point weights. Bypass keeps all supported LoRAs separate. Merge uses the native ComfyUI loader. Connect the report output for per-row details.
 
-Auto and Bypass require standard model-only linear LoRAs. They stop on unmatched or unsupported data. No new dependencies. Existing video nodes keep their settings.
+Auto also merges standard LoRA pairs into temporary copies of standalone 2D floating-point parameters such as modulation tables. Forced Bypass explains why these parameters need Auto. Both modes stop on unmatched or unsupported data. No new dependencies. Existing video nodes keep their settings.
 
 ## 2.0.1
 

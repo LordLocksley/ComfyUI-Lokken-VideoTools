@@ -91,9 +91,9 @@ def _resolve(data, key_map):
     used = set()
     scaled = set()
     for key, patch in patches.items():
-        if not (isinstance(key, str) and key.endswith(".weight")
-                and isinstance(patch, LoRAAdapter)):
-            raise ValueError(f"{key} is not a standard linear LoRA target. Try Merge.")
+        if not isinstance(key, str) or not isinstance(patch, LoRAAdapter):
+            raise ValueError(f"{key} needs a full target and a standard LoRA pair. "
+                             "Choose Merge for native adapter handling.")
         up, down, alpha, mid, dora, reshape = patch.weights
         if (up.ndim != 2 or down.ndim != 2 or mid is not None
                 or dora is not None or reshape is not None):
@@ -118,23 +118,39 @@ def _resolve(data, key_map):
     return patches
 
 
-def _route(model, patches, mode, strength, groups):
+def _route(model, patches, mode, strength, groups, tables):
     merge = {}
+    table_count = 0
     dtype = model.model.get_dtype_inference()
     for key, patch in patches.items():
-        path = key[:-7]
-        layer = model.get_model_object(path)
-        weight = layer.weight
+        path = key.removesuffix(".weight")
+        layer = model.get_model_object(path) if path != key else None
+        weight = layer.weight if layer is not None else model.get_model_object(key)
         up, down, alpha = patch.weights[:3]
         rank = down.shape[0]
-        if (not hasattr(layer, "in_features") or not hasattr(layer, "out_features")
-                or not rank or rank != up.shape[1]
-                or (up.shape[0], down.shape[1]) != (layer.out_features, layer.in_features)
-                or tuple(weight.shape) != (layer.out_features, layer.in_features)):
+        shape = (up.shape[0], down.shape[1])
+        if layer is None and not isinstance(weight, nn.Parameter):
+            raise ValueError(f"{key} is not a standalone model parameter. Check the LoRA and model.")
+        if not rank or rank != up.shape[1] or tuple(weight.shape) != shape:
+            raise ValueError(f"{key} has incompatible LoRA dimensions. Check the LoRA and model.")
+        if layer is not None and (not hasattr(layer, "in_features") or not hasattr(layer, "out_features")
+                                  or shape != (layer.out_features, layer.in_features)):
             raise ValueError(f"{key} is not a compatible full linear target.")
         quantized = isinstance(weight, QuantizedTensor) or weight.dtype in _FP8
         if not quantized and weight.dtype not in _FLOATS:
             raise ValueError(f"Unknown weight format on {key}. Try Merge.")
+        if layer is None:
+            if quantized:
+                raise ValueError(f"{key} is a quantized standalone parameter. It has no linear "
+                                 "forward pass to bypass and Auto cannot merge quantized parameters.")
+            if mode != "Auto":
+                raise ValueError(f"Forced Bypass cannot apply {key}. The model reads this "
+                                 "floating-point parameter directly, so there is no linear "
+                                 "forward pass to add the LoRA to. Choose Auto to merge this "
+                                 "parameter and keep quantized linear layers on bypass.")
+            tables.setdefault(key, []).append((strength, patch, 1.0, None, None))
+            table_count += 1
+            continue
         if mode == "Auto" and not quantized:
             merge[key] = patch
             continue
@@ -145,7 +161,17 @@ def _route(model, patches, mode, strength, groups):
     accepted = model.add_patches(merge, strength) if merge else []
     if len(accepted) != len(merge):
         raise ValueError("ComfyUI did not accept all floating-point targets.")
-    return len(merge)
+    return len(merge) + table_count
+
+
+def _attach_tables(model, tables):
+    # Native weight loading skips direct parameters on modules with children.
+    # Apply all rows to one private copy and let the patcher restore the original.
+    for key, patches in tables.items():
+        weight = model.get_model_object(key)
+        work = weight.detach().to(dtype=torch.float32, copy=True)
+        merged = comfy.lora.calculate_weight(patches, work, key)
+        model.add_object_patch(key, nn.Parameter(merged.to(weight.dtype), requires_grad=False))
 
 
 class PowerLoraLoader:
@@ -154,7 +180,7 @@ class PowerLoraLoader:
     RETURN_TYPES = ("MODEL", "STRING")
     RETURN_NAMES = ("MODEL", "report")
     DESCRIPTION = ("Auto merges ordinary floating-point weights and bypasses quantized "
-                   "linear weights. Bypass keeps all supported LoRAs separate. "
+                   "linear weights. Bypass requires a linear layer for every target. "
                    "Merge uses ComfyUI's standard model loader.")
 
     @classmethod
@@ -171,6 +197,7 @@ class PowerLoraLoader:
             raise ValueError("Expected a list of LoRA rows.")
         lines = [f"Lokken Power LoRA Loader — {application_mode}"]
         groups = {}
+        tables = {}
         key_map = None
         active = 0
         for index, row in enumerate(rows, 1):
@@ -196,7 +223,7 @@ class PowerLoraLoader:
                         model = model.clone()
                         key_map = comfy.lora.model_lora_keys_unet(model.model, {})
                     patches = _resolve(data, key_map)
-                    merged = _route(model, patches, application_mode, strength, groups)
+                    merged = _route(model, patches, application_mode, strength, groups, tables)
                     detail = f"{len(patches)} matched, {merged} merged, {len(patches)-merged} bypassed"
                     del patches
                 del data
@@ -204,6 +231,7 @@ class PowerLoraLoader:
                 raise ValueError(f"LoRA row {index} ({name}): {exc}") from exc
             lines.append(f"{name} @ {strength:g} — {detail}")
             active += 1
+        _attach_tables(model, tables)
         if groups:
             shared = sum(len(rows_for_layer) > 1 for rows_for_layer in groups.values())
             size = _attach(model, groups)
