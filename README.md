@@ -1,5 +1,9 @@
 # ComfyUI Lokken VideoTools
 
+**[Lokken Power LoRA Loader](#lokken-power-lora-loader)** (2.1.0) stacks
+LoRAs on a diffusion model. It runs independently of the video nodes and
+requires only ComfyUI and its existing dependencies.
+
 **Video Post Processing V2 — Lokken** takes a video or image batch through
 upscaling, frame interpolation, film grain and H.264 encoding. Each effect is
 optional. V2 can use NVIDIA hardware or run without NVIDIA components.
@@ -13,8 +17,8 @@ It works independently of the processing nodes.
 ## Quick start
 
 1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
-   to **2.0.0 or newer** for the V2 processor or **2.0.1 or newer** for the picker.
-   Restart ComfyUI and search for **Video Post Processing V2** or **Video File Picker**.
+   to **2.1.0 or newer** for the LoRA loader. The V2 processor requires 2.0.0+
+   and the picker requires 2.0.1+. Restart ComfyUI and search for **Lokken**.
 2. Connect `images` and set `original_fps` (default 24), or connect `video`
    to use its frames, FPS and audio. If both are connected, the video wins.
    An optional `audio_pass` replaces the soundtrack.
@@ -31,6 +35,44 @@ restart ComfyUI. Choose one installation method to avoid duplicate nodes.
 ```sh
 git clone https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools.git
 ```
+
+## Lokken Power LoRA Loader
+
+Connect the diffusion loader's `MODEL` to this node and use its `MODEL`
+output for sampling. Leave the text encoder on its own path. Select
+**+ Add LoRA** to search by folder or filename. Click a filename to
+replace it, use the arrows to reorder rows and **×** to remove a row.
+The top checkbox switches all rows together. Negative strengths reverse
+the contribution. Disabled and zero-strength rows do not load a file.
+An empty stack passes the model through unchanged.
+
+| Mode | How the node applies each active row |
+| --- | --- |
+| **Auto** (default) | Inspect each target. Merge ordinary FP32, FP16 and BF16 weights. Apply a separate branch to ComfyUI quantized tensors and FP8 weights. |
+| **Merge** | Use ComfyUI's standard model loader in row order, including its handling of unmatched keys and other adapter formats. Quantized weights may be requantized. |
+| **Bypass** | Run the low-rank contribution alongside each supported linear layer, keeping the underlying weights unchanged. |
+
+Auto and Bypass accept standard model-only linear LoRAs with two matrices
+and optional alpha. Unmatched keys, text-encoder tensors, partial weight
+slices, DoRA, convolutional tensors and direct replacements can stop the
+stack. Check the indicated file and model. Choose Merge explicitly for
+native handling. The node does not change patches already present upstream.
+
+Connect **report** to a text display to see how each file was routed.
+The counts describe registered patches and branches. A model that calls
+a custom kernel directly may skip a module's forward method. The node uses
+ComfyUI's force-forward flag where available. Validate the effect on the
+intended model, especially with third-party optimizations.
+
+Branches on the same target share one pair of concatenated factors.
+Strength and alpha/rank (1 without alpha) scale the up matrix in FP32 before
+storage in inference precision. Results can round differently from separate
+branches. ComfyUI manages the factor bank. Inference splits large residuals
+by token with a 64 MiB target per temporary output. This does not cap total
+VRAM. Bypass can increase sampling time and memory use.
+
+For API prompts, `stack` is a JSON string containing an ordered list, for
+example `[{"on":true,"lora":"example.safetensors","strength":0.75}]`.
 
 ## Video file picker
 

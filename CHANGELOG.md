@@ -1,3 +1,9 @@
+## 2.1.0
+
+Added **Lokken Power LoRA Loader**. Stack model LoRAs with individual strengths, toggles, search and reordering. Auto bypasses quantized linear weights and merges ordinary floating-point weights. Bypass keeps all supported LoRAs separate. Merge uses the native ComfyUI loader. Connect the report output for per-row details.
+
+Auto and Bypass require standard model-only linear LoRAs. They stop on unmatched or unsupported data. No new dependencies. Existing video nodes keep their settings.
+
 ## 2.0.1
 
 Added **Video File Picker — Lokken** with manual path entry and optional VideoHelperSuite browsing and preview. The picker passes a path to the loader without copying the source file. Both processing nodes are unchanged.

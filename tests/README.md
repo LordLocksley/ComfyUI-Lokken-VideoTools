@@ -1,5 +1,11 @@
 # CPU checks
 
+`test_power_lora_loader.py` creates tiny synthetic LoRAs and models. It checks
+native merge parity, combined branches, slicing, reloading, strict diagnostics,
+quantized execution and the fused activation path. The quantized fixtures use
+the ComfyUI and Comfy Kitchen layouts for W3–W6, INT8 and FP8. No downloaded
+model or adapter files are used.
+
 `test_post_processing.py` exercises pack registration, encoder defaults and
 profiles, batching, grain input preservation, optional upscaling/interpolation,
 segment stitching with audio and workflow timing event forwarding. RIFE is
@@ -15,6 +21,7 @@ ComfyUI's Python interpreter. For Windows portable, from the pack directory:
 ```powershell
 $env:COMFYUI_PATH = (Resolve-Path '..\..').Path
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_post_processing.py'
+& '..\..\..\python_embeded\python.exe' -s '.\tests\test_power_lora_loader.py'
 ```
 
 The launcher enables ComfyUI argument parsing so `--cpu` takes effect before

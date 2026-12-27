@@ -3,6 +3,7 @@
 # Created 2026-10-21. See LICENSE and NOTICE.md.
 
 from .post_processing import PostProcessing, PostProcessingV2
+from .power_lora_loader import PowerLoraLoader
 
 
 class VideoFilePicker:
@@ -30,12 +31,14 @@ NODE_CLASS_MAPPINGS = {
     "LokkenVideoFilePicker": VideoFilePicker,
     "LokkenVideoPostProcessing": PostProcessing,
     "LokkenVideoPostProcessingV2": PostProcessingV2,
+    "LokkenPowerLoraLoader": PowerLoraLoader,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "LokkenVideoFilePicker": "Video File Picker — Lokken",
     "LokkenVideoPostProcessing": "Video Post Processing — Lokken",
     "LokkenVideoPostProcessingV2": "Video Post Processing V2 — Lokken",
+    "LokkenPowerLoraLoader": "Lokken Power LoRA Loader",
 }
 
 WEB_DIRECTORY = "./web"
