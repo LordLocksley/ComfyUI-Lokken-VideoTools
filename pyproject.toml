@@ -1,6 +1,6 @@
 [project]
 name = "lokken-videotools"
-version = "2.1.0"
+version = "2.1.1"
 description = "Stack model LoRAs with Auto, Merge or Bypass. Pick videos and process video or image batches with RTX or Lanczos upscaling, RTX or RIFE frame interpolation, film grain, join tone matching and audio passthrough. Encode H.264 with NVENC or libx264."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later AND AGPL-3.0-only" }

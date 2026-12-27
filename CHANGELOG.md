@@ -1,3 +1,9 @@
+## 2.1.1
+
+**Lokken Power LoRA Loader** now merges compatible floating-point Conv1d, Conv2d and Conv3d weights in Auto while keeping quantized linear layers on bypass.
+
+Auto and Bypass check alpha values and adapter precision. Auto stops if ComfyUI could skip a merge on a layer with child parameters. Errors identify damaged files, missing tensors and unsupported formats. The report shows bypass factor storage per row and across the stack. Merge keeps ComfyUI's native model-only behaviour.
+
 ## 2.1.0
 
 Added **Lokken Power LoRA Loader**. Stack model LoRAs with individual strengths, toggles, search and reordering. Auto bypasses quantized linear weights and merges ordinary floating-point weights. Bypass keeps all supported LoRAs separate. Merge uses the native ComfyUI loader. Connect the report output for per-row details.

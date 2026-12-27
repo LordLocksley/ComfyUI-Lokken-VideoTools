@@ -1,6 +1,6 @@
 # ComfyUI Lokken VideoTools
 
-**[Lokken Power LoRA Loader](#lokken-power-lora-loader)** (2.1.0) stacks
+**[Lokken Power LoRA Loader](#lokken-power-lora-loader)** (2.1.1) stacks
 LoRAs on a diffusion model. It runs independently of the video nodes and
 requires only ComfyUI and its existing dependencies.
 
@@ -17,7 +17,8 @@ It works independently of the processing nodes.
 ## Quick start
 
 1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
-   to **2.1.0 or newer** for the LoRA loader. The V2 processor requires 2.0.0+
+   to **2.1.1 or newer** for convolution support in Auto. The loader first shipped
+   in 2.1.0. The V2 processor requires 2.0.0+
    and the picker requires 2.0.1+. Restart ComfyUI and search for **Lokken**.
 2. Connect `images` and set `original_fps` (default 24), or connect `video`
    to use its frames, FPS and audio. If both are connected, the video wins.
@@ -48,23 +49,35 @@ An empty stack passes the model through unchanged.
 
 | Mode | How the node applies each active row |
 | --- | --- |
-| **Auto** (default) | Merge FP32, FP16 and BF16 linear weights and compatible standalone 2D parameters. Bypass quantized and FP8 linear weights. |
+| **Auto** (default) | Merge FP32, FP16 and BF16 linear layers, convolutions and compatible standalone 2D parameters. Bypass quantized and FP8 linear weights. |
 | **Merge** | Use ComfyUI's standard model loader in row order, including its handling of unmatched keys and other adapter formats. Quantized weights may be requantized. |
 | **Bypass** | Run the low-rank contribution alongside each supported linear layer, keeping the underlying weights unchanged. |
 
-Auto and Bypass accept standard model-only LoRA pairs with optional alpha.
+Auto and Bypass accept standard model-only LoRA pairs in FP16, BF16 or
+FP32. Optional alpha must be one finite real number. Quantized checkpoints
+still need floating-point adapters.
+
+Auto uses ComfyUI's native merge for Conv1d, Conv2d and Conv3d. The down
+factor carries the full kernel, optionally flattened. The up factor must
+be a matrix or a pointwise kernel. Auto rejects quantized convolutions
+and stops before a native merge if a layer has child parameters that
+could cause ComfyUI to skip its weight. Forced Bypass requires linear layers.
+
 Some models read parameters such as scale and shift tables directly. These
 have no linear forward pass for Bypass to hook, so forced Bypass stops the
 stack. Auto applies the LoRA to a temporary copy of each floating-point
 table and restores the original on unload. This costs extra memory for
 the copies. Both modes reject quantized standalone parameters.
 
-Unmatched keys, text-encoder tensors, partial weight
-slices, DoRA, convolutional tensors and direct replacements can stop the
-stack. Check the indicated file and model. Choose Merge explicitly for
-native handling. The node does not change patches already present upstream.
+Auto and Bypass stop on unmatched keys, text-encoder tensors, partial weight
+slices, DoRA, LoHa, LoKr and direct replacements. Choose Merge for other
+formats supported by ComfyUI. Merge can ignore unmatched keys and does
+not perform Auto's adapter checks. For adapters that also modify the text
+encoder, use a compatible loader with both MODEL and CLIP connections.
 
 Connect **report** to a text display to see how each file was routed.
+Bypass factor sizes are shown per row and for the combined stack. These
+figures exclude the base model, table copies and temporary allocations.
 The counts describe registered patches and branches. A model that calls
 a custom kernel directly may skip a module's forward method. The node uses
 ComfyUI's force-forward flag where available. Validate the effect on the

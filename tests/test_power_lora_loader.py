@@ -218,9 +218,111 @@ class StackTests(unittest.TestCase):
             self.apply("Auto", row)
         parent.table = nn.Parameter(torch.zeros(16, 256, dtype=torch.float8_e4m3fn), requires_grad=False)
         for mode in ("Auto", "Bypass"):
-            with self.assertRaisesRegex(ValueError, "quantized standalone"):
+            with self.assertRaisesRegex(ValueError, "quantized standalone.*FP16.*Merge may skip"):
                 self.apply(mode, row)
         self.assertFalse(self.base.patches or self.base.object_patches)
+
+    @torch.inference_mode()
+    def test_auto_convolutions_and_quantized_linear(self):
+        parent = self.base.model.diffusion_model
+        q = QuantizedTensor.from_float(parent.left.weight.detach(), "TensorWiseINT8Layout")
+        parent.left.weight = nn.Parameter(q, requires_grad=False)
+        linear = self.pair(4)
+        a, b = linear.values()
+        plain = parent.left(self.x)
+        expected = plain - 0.5 * F.linear(F.linear(self.x, a), b)
+        for dim, cls in enumerate((nn.Conv1d, nn.Conv2d, nn.Conv3d), 1):
+            with self.subTest(dim=dim):
+                parent.conv = cls(3, 4, 3, bias=False)
+                base = parent.conv.weight.clone()
+                down = torch.randn(2, 3, *([3] * dim)) * 0.1
+                up = torch.randn(4, 2, *([1] * dim)) * 0.1
+                factors = {"diffusion_model.conv.lora_A.weight": down,
+                           "diffusion_model.conv.lora_B.weight": up,
+                           "diffusion_model.conv.alpha": torch.tensor(4.)}
+                first = self.row({**linear, **factors}, -0.5, f"mixed{dim}.safetensors")
+                second = self.row({k: w.flatten(1) if w.ndim else w for k, w in factors.items()},
+                                  0.25, f"flat{dim}.safetensors")
+                model, report = self.apply("Auto", first, second)
+                self.assertIn("2 matched, 1 merged, 1 bypassed", report)
+                self.assertEqual(list(model.patches), ["diffusion_model.conv.weight"])
+                self.assertEqual(len(model.patches["diffusion_model.conv.weight"]), 2)
+                delta = (up.flatten(1) @ down.flatten(1)).reshape_as(base)
+                model.patch_model(CPU)
+                try:
+                    torch.testing.assert_close(parent.conv.weight, base - 0.5 * delta, rtol=1e-5, atol=1e-6)
+                    torch.testing.assert_close(parent.left(self.x), expected, rtol=1e-5, atol=1e-6)
+                finally:
+                    model.unpatch_model(CPU)
+                self.assertTrue(torch.equal(parent.conv.weight, base))
+                self.assertTrue(torch.equal(parent.left(self.x), plain))
+
+    def test_convolution_guards_and_nested_merge(self):
+        parent = self.base.model.diffusion_model
+        parent.conv = nn.Conv2d(3, 4, (2, 3), bias=False)
+        data = {"diffusion_model.conv.lora_A.weight": torch.ones(2, 3, 2, 3),
+                "diffusion_model.conv.lora_B.weight": torch.ones(4, 2, 1, 1)}
+        with self.assertRaisesRegex(ValueError, "Forced Bypass.*Auto.*convolution"):
+            self.apply("Bypass", self.row(data))
+        for key, shape in (("A", (2, 3, 3, 2)), ("B", (4, 2, 1, 2)), ("A", (3, 3, 2, 3))):
+            bad = {**data, f"diffusion_model.conv.lora_{key}.weight": torch.ones(shape)}
+            with self.assertRaisesRegex(ValueError, "incompatible LoRA dimensions.*down/A.*up/B.*architecture"):
+                self.apply("Auto", self.row(bad))
+        parent.conv.weight = nn.Parameter(parent.conv.weight.to(torch.float8_e4m3fn), requires_grad=False)
+        with self.assertRaisesRegex(ValueError, "quantized convolution.*Load LoRA.*entire stack.*precision"):
+            self.apply("Auto", self.row(data))
+        parent.left.child = nn.Linear(4, 4, bias=False)
+        with self.assertRaisesRegex(ValueError, "child parameters.*skip.*Merge.*separate.*Bypass.*forward"):
+            self.apply("Auto", self.row(self.pair(2)))
+        self.assertFalse(self.base.patches or self.base.object_patches)
+
+    def test_alpha_and_factor_storage(self):
+        for mode in ("Auto", "Bypass"):
+            for value in (float("nan"), float("inf"), -float("inf"), [1., 2.], []):
+                with self.assertRaisesRegex(ValueError, "row 1 .*left.alpha.*finite.*corrected adapter"):
+                    self.apply(mode, self.row(self.pair(2, alpha=value)))
+            for side, dtype in (("A", torch.int8), ("B", torch.float8_e4m3fn)):
+                data = self.pair(2)
+                key = f"diffusion_model.left.lora_{side}.weight"
+                data[key] = data[key].to(dtype)
+                with self.assertRaisesRegex(ValueError, f"row 1 .*{side} storage.*FP16.*Merge.*scaling"):
+                    self.apply(mode, self.row(data))
+            for dtype in (torch.float16, torch.bfloat16, torch.float32):
+                data = {k: v.to(dtype) for k, v in self.pair(2, alpha=[2.]).items()}
+                self.apply(mode, self.row(data))
+
+    def test_bad_files_and_formats(self):
+        row = self.row(self.pair(2), name="damaged.safetensors")
+        path = self.directory / row["lora"]
+        valid = path.read_bytes()
+        for contents in (b"bad header", valid[:-1]):
+            path.write_bytes(contents)
+            with self.assertRaisesRegex(ValueError, "row 1 .*damaged.safetensors.*incomplete"):
+                self.apply("Auto", row)
+        pair = self.pair(2)
+        for data, reason in (({**pair, "text_encoders.demo.lora_A.weight": torch.ones(2, 3)},
+                              r"Load LoRA \(Model and CLIP\).*Merge.*only the model"),
+                             ({**pair, "diffusion_model.left.dora_scale": torch.ones(16, 1)},
+                              "DoRA.*disable this row.*Load LoRA.*entire stack.*Merge.*precision"),
+                             ({"diffusion_model.left.lora_B.weight": torch.ones(16, 2)}, "Missing.*lora_A"),
+                             ({"diffusion_model.left.lora_A.weight": torch.ones(2, 256)}, "unmatched.*up/B")):
+            with self.assertRaisesRegex(ValueError, r"row 1 \(test.safetensors\).*" + reason):
+                self.apply("Auto", self.row(data))
+
+    def test_factor_report_and_oom(self):
+        row = self.row(self.pair(32))
+        model, report = self.apply("Bypass", row, row)
+        size = sum(t.numel() * t.element_size() for t in model.get_additional_models()[0].model.parameters())
+        self.assertEqual(report.count(f"{size / 2 / 2**20:.2f} MiB in bypass factors"), 2)
+        self.assertIn(f"{size / 2**20:.2f} MiB total bypass factors", report)
+        for function, message in (("_route", "row 1"), ("_attach", "building the LoRA stack")):
+            with patch.object(loader, function, side_effect=torch.OutOfMemoryError("synthetic")):
+                with self.assertRaisesRegex(torch.OutOfMemoryError, message) as caught:
+                    self.apply("Bypass", row)
+                self.assertTrue(comfy.model_management.is_oom(caught.exception))
+        with patch.object(loader, "_attach", side_effect=RuntimeError("DefaultCPUAllocator: can't allocate memory")):
+            with self.assertRaisesRegex(RuntimeError, "building the LoRA stack.*DefaultCPUAllocator"):
+                self.apply("Bypass", row)
 
     def test_reject_partial_or_invalid(self):
         for mode in ("Auto", "Bypass"):

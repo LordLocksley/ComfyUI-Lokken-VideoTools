@@ -1,8 +1,10 @@
 # CPU checks
 
 `test_power_lora_loader.py` creates tiny synthetic LoRAs and models. It checks
-native merge parity, combined branches, slicing, reloading, strict diagnostics,
-quantized execution and the fused activation path. The quantized fixtures use
+native merge parity, floating-point convolutions alongside quantized linear
+layers, table restoration, combined branches, slicing, reloading, factor
+memory reporting, invalid adapters, simulated allocation errors and the
+fused activation path. The quantized fixtures use
 the ComfyUI and Comfy Kitchen layouts for W3–W6, INT8 and FP8. No downloaded
 model or adapter files are used.
 
