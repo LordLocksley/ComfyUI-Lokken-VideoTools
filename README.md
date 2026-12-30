@@ -1,5 +1,8 @@
 # ComfyUI Lokken VideoTools
 
+**[Lokken Smart VAE Decode](#lokken-smart-vae-decode)** (2.2.0) reduces tile seams
+on supported LTX diffusion VAEs. Other inputs use ComfyUI's regular VAE Decode.
+
 **[Lokken Power LoRA Loader](#lokken-power-lora-loader)** (2.1.1) stacks
 LoRAs on a diffusion model. It runs independently of the video nodes and
 requires only ComfyUI and its existing dependencies.
@@ -17,13 +20,16 @@ It works independently of the processing nodes.
 ## Quick start
 
 1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
-   to **2.1.1 or newer** for convolution support in Auto. The loader first shipped
-   in 2.1.0. The V2 processor requires 2.0.0+
-   and the picker requires 2.0.1+. Restart ComfyUI and search for **Lokken**.
-2. Connect `images` and set `original_fps` (default 24), or connect `video`
+   to **2.2.0 or newer** for Smart VAE Decode. Restart ComfyUI and search
+   for **Lokken**.
+2. To decode a video or image, connect the latent and VAE to **Lokken
+   Smart VAE Decode**. Send its `IMAGE` output to your usual image or
+   video processing node.
+3. For **Video Post Processing V2**, connect `images` and set `original_fps`
+   (default 24), or connect `video`
    to use its frames, FPS and audio. If both are connected, the video wins.
    An optional `audio_pass` replaces the soundtrack.
-3. Connect the `VIDEO` output to ComfyUI's **Save Video**. V2 also returns
+4. Connect the `VIDEO` output to ComfyUI's **Save Video**. V2 also returns
    the output FPS and a text summary of methods and timings.
 
 By default, V2 upscales **1.3×** and uses the **medium** preset at
@@ -36,6 +42,46 @@ restart ComfyUI. Choose one installation method to avoid duplicate nodes.
 ```sh
 git clone https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools.git
 ```
+
+## Lokken Smart VAE Decode
+
+Connect the video or image latent to `samples` and the matching VAE to
+`vae`. The output is an `IMAGE` batch. Keep audio on its own decoder.
+You can replace VAE Decode or VAE Decode (Tiled) without entering tile
+sizes. The node chooses the decoding path automatically.
+
+- **LTX diffusion** uses overlapping rectangular tiles, extra context around
+  their edges and consistent noise across joins. The console logs the tile
+  dimensions. This path was tested with the LTX 2.5 one-step diffusion VAE
+  on CUDA in BF16, one video per batch, with standard CPU FP32 output.
+  Selection uses the loaded decoder and latent shape, so renaming a file
+  has no effect. The goal is more consistent detail across joins.
+  Detail at joins can differ from VAE Decode (Tiled).
+- **Native** passes the inputs to ComfyUI VAE Decode. This preserves the
+  decoder's own memory handling for LTX Conv, H3, image VAEs, other models
+  and unsupported configurations such as seamless wrapping.
+
+For LTX 2.5, choose the diffusion video VAE for high quality or the
+convolutional video VAE for a faster decode. Both use the same node.
+Changing the decoder can change fine details even with a fixed seed.
+
+### Memory at high resolutions
+
+The optimized diffusion path keeps the full RGB frame batch in system RAM.
+Allow 12 bytes per pixel per frame for that FP32 output alone. A 361-frame
+clip needs about **4.2 GiB** at 1344 × 768 and **33.7 GiB** at 3840 × 2176.
+These are the dimensions before post-processing. Weights, intermediate
+buffers and later processing need additional memory.
+
+Tiles limit the work per decoder call. The shared noise buffer still spans
+the full frame width and height for one window of frames in VRAM. If system
+RAM is tight, reduce duration or decode resolution. You can upscale later
+in Video Post Processing V2.
+
+If the optimized path runs out of GPU memory, the node logs a warning and
+tries native decoding once. The result can look different. ComfyUI handles
+any further memory recovery. Use the regular VAE Decode node directly when
+you want native output on every run.
 
 ## Lokken Power LoRA Loader
 
@@ -141,8 +187,35 @@ AMD/ROCm support has yet to be verified on hardware.
 | `framegen_method`, `interpolate_by` | Choose Auto, RTX or RIFE. **1** disables interpolation. **2** turns 24 FPS into 48 FPS. With multiple frames, V2 inserts frames between consecutive inputs and preserves both endpoints. |
 | `rtx_framegen_quality`, `rtx_shot_detection` | Set RTX interpolation quality and let RTX detect scene cuts. These settings have no effect on RIFE. |
 | `rtx_encoding` | Choose 8-bit or 10-bit RGB between RTX effects. H.264 output remains 8-bit SDR. |
-| `grain_intensity`, `saturation_mix` | **0** intensity disables grain. Higher saturation mix adds more color variation. Grain is random and its pattern can differ across processing paths. |
+| `grain_intensity`, `saturation_mix` | **0** intensity skips grain. Try **0.005–0.010** intensity with **0.25** saturation mix for subtle color grain. Set the mix to **0** for monochrome grain. |
 | `tone_reference` | Connect an encoded previous segment for automatic brightness matching. Leave it empty for a deliberate lighting change. |
+
+### Film grain and compression
+
+Both processors add fresh grain to each frame after scaling and interpolation, before
+H.264 encoding. Starting in 2.2.0, a 9-tap filter spreads the texture across
+neighboring pixels so more of it can survive compression. Grain is strongest
+in the midtones and fades toward black and white.
+
+Both nodes start at **0** intensity and skip grain entirely. To add grain,
+try **0.005–0.010** intensity with the default **0.25** saturation mix.
+Raise the mix to **0.50** for more color, or use **0** for monochrome.
+Both nodes adjust the noise strength as you change the mix to keep the expected
+brightness variation consistent.
+
+Existing workflows use the new grain automatically. Saved settings stay in
+place, but texture and file size can change when grain is enabled. The original
+node's **Film Grain** switch lets you disable grain without losing your chosen
+intensity. Leave the switch on to adjust the strength.
+
+Compare short exports with grain off and on using the same source and
+encoder. Check normal playback size first, then inspect fine detail at 100%.
+
+NVENC and libx264 can retain different amounts of grain at the same
+**Encoding quality** setting. Lowering the number can increase file size
+substantially for little visible change. To compare with the original
+Lokken processor's encoding, select **libx264**, match its preset and CRF
+and use the same grain settings on both nodes.
 
 ### H.264 settings
 
@@ -213,7 +286,8 @@ The inherited grain routine is credited to **Fast Film Grain by Jean Thompson
 identified in [NOTICE.md](NOTICE.md).
 
 The Elvax-derived code and Lokken additions use **GPL-3.0-or-later**. The
-grain-derived portion uses **AGPL-3.0-only**. Both processing nodes use that routine.
+grain-derived portion uses **AGPL-3.0-only**. The shared routine retains the inherited color
+mixing method and adds spatial filtering and brightness weighting.
 See [NOTICE.md](NOTICE.md) for the combined terms, dated changes and credits.
 Both [GPLv3](LICENSE) and [AGPLv3](LICENSE-AGPL-3.0.txt) are included.
 External libraries and model weights retain their own licenses.

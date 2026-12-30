@@ -67,7 +67,7 @@ class PostProcessingChecks(unittest.TestCase):
     def test_registration_and_medium_defaults(self):
         self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS),
                          ['LokkenVideoFilePicker', 'LokkenVideoPostProcessing', 'LokkenVideoPostProcessingV2',
-                          'LokkenPowerLoraLoader'])
+                          'LokkenPowerLoraLoader', 'LokkenSmartVAEDecode'])
         self.assertEqual(PACK.NODE_DISPLAY_NAME_MAPPINGS['LokkenVideoFilePicker'], 'Video File Picker — Lokken')
         picker = PACK.NODE_CLASS_MAPPINGS['LokkenVideoFilePicker']
         self.assertEqual(list(picker.INPUT_TYPES()['required']), ['path'])
@@ -159,6 +159,65 @@ class PostProcessingChecks(unittest.TestCase):
             self.assertIn('Upscale: Lanczos', stats)
             self.assertEqual(upscaled.get_dimensions(), (64, 40))
             self.assertEqual(upscaled.get_frame_count(), 5)
+
+    def test_grain_defaults_and_zero_bypass(self):
+        for node in (Node, V2):
+            controls = node.INPUT_TYPES()['required']
+            self.assertEqual(controls['grain_intensity'][1]['default'], 0)
+            self.assertEqual(controls['grain_intensity'][1]['min'], 0)
+            self.assertEqual(inspect.signature(node.process).parameters['grain_intensity'].default, 0)
+            self.assertEqual(controls['saturation_mix'][1]['default'], 0.25)
+        with patch.object(Node, '_grain_chunk', side_effect=AssertionError('Grain should be skipped')):
+            result, _, _ = Node().process(images=self.images, upscale=False, interpolate=False)
+            self.addCleanup(result._lokken_temp_dir.cleanup)
+            reference = self.packets(self.encode(grain=False, grain_intensity=0.010))
+            self.assertEqual(self.packets(result), reference)
+            self.assertEqual(self.packets(self.encode(grain=True, grain_intensity=0)), reference)
+
+    def test_v2_grain_color_and_tonal_protection(self):
+        frames = torch.full_like(self.images, 0.5)
+        frames[:, 0] = 0
+        frames[:, -1] = 1
+        original = frames.clone()
+        for mix in (0, 0.25, 0.5, 1):
+            with self.subTest(mix=mix), torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(207326)
+                result = V2()._finish_group(frames, True, 0.010, mix)
+                self.assertEqual(result.dtype, torch.uint8)
+                self.assertEqual(result.shape, frames.shape)
+                self.assertTrue(torch.all(result[:, 0] == 0))
+                self.assertTrue(torch.all(result[:, -1] == 255))
+                self.assertFalse(torch.equal(result[0], result[1]))
+                self.assertEqual(torch.equal(result[..., 0], result[..., 1]), mix == 0)
+                self.assertEqual(torch.equal(result[..., 2], result[..., 1]), mix == 0)
+                self.assertTrue(torch.equal(frames, original))
+
+    def test_v2_grain_filter_and_batching(self):
+        # A single impulse produces the symmetric 9 by 9 footprint on a grey frame.
+        frame = torch.full((1, 11, 11, 3), 0.5)
+        impulse = torch.zeros(1, 1, 19, 19)
+        impulse[0, 0, 9, 9] = 1
+        with patch.object(torch, 'randn', return_value=impulse):
+            result = V2()._finish_group(frame, True, 1.0, 0)
+        field = result[0, ..., 0]
+        self.assertTrue(torch.equal(field, field.flip(0)))
+        self.assertTrue(torch.equal(field, field.flip(1)))
+        self.assertEqual((field != 127).any(dim=0).sum().item(), 9)
+        self.assertEqual((field != 127).any(dim=1).sum().item(), 9)
+
+        original = self.images.clone()
+        self.assertIs(Node._grain_chunk, V2._grain_chunk)
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(207326)
+            first = self.encode(grain=True, grain_intensity=0.010, compress=False)
+            torch.random.default_generator.manual_seed(207326)
+            result, _, _ = V2().process(images=self.images, upscale_by=1, grain_intensity=0.010,
+                                        encoding_method='libx264', compress=False)
+        self.addCleanup(result._lokken_temp_dir.cleanup)
+        self.assertEqual(result.get_frame_count(), len(self.images))
+        self.assertEqual(self.packets(result), self.packets(first))
+        self.assertNotEqual(self.packets(result), self.packets(self.encode(compress=False)))
+        self.assertTrue(torch.equal(self.images, original))
 
     def test_v2_lossless_and_encoder_errors(self):
         for settings in ({'crf': 0}, {'compress': False}):

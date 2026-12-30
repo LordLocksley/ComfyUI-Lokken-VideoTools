@@ -5,10 +5,12 @@
 # Modifications Copyright (C) 2026 LordLocksley.
 # Modified 2026-10-21: standalone identity and medium encoder-preset default.
 # Modified 2026-12-23: V2 effects and encoding, shared segment lifetime.
+# Modified 2026-12-30: filtered, brightness-weighted grain for both processors.
 # See LICENSE (GPLv3), LICENSE-AGPL-3.0.txt and NOTICE.md for applicable terms.
 
 import gc
 import logging
+import math
 import os
 import queue
 import tempfile
@@ -26,6 +28,7 @@ import comfy.model_management
 import comfy.utils
 import numpy as np
 import torch
+import torch.nn.functional as F
 from comfy_api.latest import InputImpl, Types
 from comfy_api.latest._input_impl.video_types import BT709_NCL, set_video_color_properties, video_encoder_options
 from server import PromptServer
@@ -59,9 +62,13 @@ class PostProcessing:
                     "default": False,
                     "tooltip": "Runs RIFE in both directions and combines the results. May improve interpolation quality, but takes longer and uses more VRAM.",
                 }),
-                "grain": ("BOOLEAN", {"default": True}),
-                "grain_intensity": ("FLOAT", {"default": 0.025, "min": 0.001, "max": 1.0, "step": 0.001}),
-                "saturation_mix": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "grain": ("BOOLEAN", {"default": True,
+                    "tooltip": "Enable the grain controls. At zero intensity no grain is added."}),
+                "grain_intensity": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001,
+                    "tooltip": "0 = OFF. Try 0.005–0.010 for subtle film grain after scaling and interpolation."}),
+                "saturation_mix": ("FLOAT", {"default": 0.25, "min": 0.0, "max": 1.0, "step": 0.01,
+                    "tooltip": "0 gives monochrome grain. The default 0.25 adds subtle color. Higher values "
+                               "increase color variation. Has no effect when grain intensity is 0."}),
                 "compress": ("BOOLEAN", {
                     "default": True,
                     "tooltip": "Compresses the finished video to reduce file size. Disable for lossless encoding.",
@@ -158,14 +165,33 @@ class PostProcessing:
 
     @staticmethod
     def _grain_chunk(batch, intensity, saturation_mix, device):
-        batch = batch.to(device)
-        grain = torch.randn_like(batch)
-        grain[..., 0] *= 2.0
-        grain[..., 2] *= 3.0
-        gray = grain[..., 1:2]
-        noise = grain.mul(saturation_mix)
-        noise.add_(gray, alpha=1.0 - saturation_mix).mul_(intensity)
-        return batch.add(noise).clamp_(0.0, 1.0).mul_(255).byte().cpu()
+        """Add fresh, spatially filtered grain to each output frame."""
+        batch = batch.to(device=device, dtype=torch.float32)
+        count, height, width, _ = batch.shape
+        mix = saturation_mix
+        channels = 3 if mix else 1
+        # Unit L2 norm preserves noise variance. Draw a border for valid convolutions
+        # so the grain has the same strength at the edges as in the center.
+        taps = batch.new_tensor([1, 8, 28, 56, 70, 56, 28, 8, 1])
+        taps = taps / taps.norm()
+        noise = torch.randn(count * channels, 1, height + 8, width + 8, device=device, dtype=batch.dtype)
+        noise = F.conv2d(noise, taps[None, None, None, :])
+        noise = F.conv2d(noise, taps[None, None, :, None])
+        noise = noise.reshape(count, channels, height, width).movedim(1, -1)
+
+        # Match the expected BT.709 luma deviation of the original 0.25 mix.
+        # All three channels share the green field in the monochrome component.
+        def luma_sigma(s):
+            return math.sqrt((0.2126 * 2 * s) ** 2 + (0.7152 + (1 - s) * (0.2126 + 0.0722)) ** 2
+                             + (0.0722 * 3 * s) ** 2)
+
+        if mix:
+            noise[..., 0] *= 2
+            noise[..., 2] *= 3
+            noise = noise.mul(mix).add_(noise[..., 1:2], alpha=1 - mix)
+        y = batch[..., 0] * 0.2126 + batch[..., 1] * 0.7152 + batch[..., 2] * 0.0722
+        noise.mul_(intensity * luma_sigma(0.25) / luma_sigma(mix)).mul_((4 * y * (1 - y))[..., None])
+        return (batch + noise).clamp_(0, 1).mul_(255).byte().cpu()
 
     @staticmethod
     def _upscale_group(images, method, scale, executor, frame_cache, drop_first, pbar=None, size=None):
@@ -394,7 +420,7 @@ class PostProcessing:
 
     def process(self, images=None, upscale=True, upscale_method="lanczos", upscale_by=2.0,
                 interpolate=True, original_fps=24.0, interpolate_by=2,
-                grain=True, grain_intensity=0.025, saturation_mix=0.25,
+                grain=True, grain_intensity=0.0, saturation_mix=0.25,
                 batching_mode="normal (64)", custom_batch_size=16, audio_pass=None, unique_id=None,
                 dual_pass_rife=False, compress=True, crf=18, video=None,
                 encoder_preset="medium", h264_profile="auto", tone_reference=None):
@@ -404,6 +430,7 @@ class PostProcessing:
             images, video, original_fps, audio_pass, encoding_crf, h264_profile)
         frame_count = len(images)
         batching_mode = batching_mode.lower()
+        grain = grain and grain_intensity > 0
         do_interpolate = interpolate and frame_count > 1
         use_dual_pass_rife = dual_pass_rife
         multiplier = int(interpolate_by) if do_interpolate else 1
@@ -623,11 +650,8 @@ class PostProcessingV2(PostProcessing):
                 "tooltip": "Let RTX FrameGen detect cuts between shots. No effect on RIFE."}),
             "rtx_encoding": (["10-bit RGB", "8-bit RGB"], {
                 "tooltip": "Precision between RTX effects. H.264 output remains 8-bit SDR."}),
-            "grain_intensity": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001,
-                "tooltip": "0 = OFF. Positive values add film grain after scaling and interpolation."}),
-            "saturation_mix": ("FLOAT", {**old["saturation_mix"][1],
-                "tooltip": "At 0, all channels share the same grain. Higher values add color variation. "
-                           "Has no effect when grain intensity is 0."}),
+            "grain_intensity": old["grain_intensity"],
+            "saturation_mix": old["saturation_mix"],
             "compress": ("BOOLEAN", {**old["compress"][1],
                 "tooltip": "Disable for lossless H.264 after conversion to 8-bit YUV 4:2:0. "
                            "Use Auto or libx264 with H.264 profile auto."}),

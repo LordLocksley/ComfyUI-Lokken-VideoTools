@@ -4,6 +4,7 @@
 
 from .post_processing import PostProcessing, PostProcessingV2
 from .power_lora_loader import PowerLoraLoader
+from .smart_vae_decode import SmartVAEDecode
 
 
 class VideoFilePicker:
@@ -32,6 +33,7 @@ NODE_CLASS_MAPPINGS = {
     "LokkenVideoPostProcessing": PostProcessing,
     "LokkenVideoPostProcessingV2": PostProcessingV2,
     "LokkenPowerLoraLoader": PowerLoraLoader,
+    "LokkenSmartVAEDecode": SmartVAEDecode,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -39,6 +41,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LokkenVideoPostProcessing": "Video Post Processing — Lokken",
     "LokkenVideoPostProcessingV2": "Video Post Processing V2 — Lokken",
     "LokkenPowerLoraLoader": "Lokken Power LoRA Loader",
+    "LokkenSmartVAEDecode": "Lokken Smart VAE Decode",
 }
 
 WEB_DIRECTORY = "./web"

@@ -1,3 +1,13 @@
+## 2.2.0
+
+Added **Lokken Smart VAE Decode**. Connect a latent and its VAE to get an image batch. The node automatically reduces tile seams on supported LTX diffusion VAEs using overlapping tiles, extra edge context and shared noise.
+
+LTX Conv, H3, image VAEs, seamless wrapping and nonstandard device settings use ComfyUI's regular VAE Decode. Smart VAE Decode treats a missing seamless tiling option as disabled. If the optimized path runs out of GPU memory, the node warns and retries once through ComfyUI. The result can differ.
+
+**Video Post Processing** and **Video Post Processing V2** now share filtered film grain that fades toward black and white. Both start at **0** intensity, which skips grain. Try **0.005–0.010** intensity with **0.25** saturation mix for subtle color or **0** mix for monochrome. Existing workflows keep their saved values and use the new texture when grain is enabled. File sizes can change.
+
+No new dependencies. Existing workflows keep their current decoders.
+
 ## 2.1.1
 
 **Lokken Power LoRA Loader** now merges compatible floating-point Conv1d, Conv2d and Conv3d weights in Auto while keeping quantized linear layers on bypass.

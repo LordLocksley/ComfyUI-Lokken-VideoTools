@@ -1,5 +1,13 @@
 # CPU checks
 
+`test_smart_vae_decode.py` checks registration, prompt validation, native
+delegation, video batch order, tile layouts, overlap blending, interruption
+and a simulated out-of-memory retry. It covers older VAEs without the
+seamless tiling attribute, wrapping on either axis and nonstandard device
+values. It compares single-tile and multi-tile output using a synthetic
+decoder and shared noise. It needs a
+ComfyUI build with the LTX diffusion decoder classes for the test fixtures.
+
 `test_power_lora_loader.py` creates tiny synthetic LoRAs and models. It checks
 native merge parity, floating-point convolutions alongside quantized linear
 layers, table restoration, combined branches, slicing, reloading, factor
@@ -10,7 +18,10 @@ model or adapter files are used.
 
 `test_post_processing.py` exercises pack registration, encoder defaults and
 profiles, batching, grain input preservation, optional upscaling/interpolation,
-segment stitching with audio and workflow timing event forwarding. RIFE is
+segment stitching with audio and workflow timing event forwarding. Film grain
+checks cover the 9-tap filter, monochrome and color output, black and white
+protection, fresh grain per frame, a partial final batch and identical seeded
+libx264 output across both processors with matched inputs. RIFE is
 replaced by a small deterministic stand-in. The V2 check simulates a memory
 limit and verifies frame order after reducing the RIFE batch. The encoder
 tests simulate missing NVENC support and driver errors, check that Auto
@@ -24,6 +35,7 @@ ComfyUI's Python interpreter. For Windows portable, from the pack directory:
 $env:COMFYUI_PATH = (Resolve-Path '..\..').Path
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_post_processing.py'
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_power_lora_loader.py'
+& '..\..\..\python_embeded\python.exe' -s '.\tests\test_smart_vae_decode.py'
 ```
 
 The launcher enables ComfyUI argument parsing so `--cpu` takes effect before
@@ -33,6 +45,5 @@ They do not establish GPU performance, actual RIFE quality or live frontend load
 
 For GPU comparisons, compare the pre-grain frames directly. Native RIFE and
 standalone Lanczos can return planar RGB, while V2 groups contiguous RGB.
-When testing exact seeded grain, give both paths the same tensor layout and
-random state. Otherwise the same random draws can land on different pixels,
-producing a different grain pattern and H.264 packets. Grain is off by default.
+When testing exact seeded grain, use the same frame groups and random state.
+Both processors default to zero intensity and skip grain at zero.
