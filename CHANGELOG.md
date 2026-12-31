@@ -1,3 +1,11 @@
+## 2.3.0
+
+Added **Lokken LTX Context Windows** for longer LTX audiovisual takes. Start overlapping windows sequentially, carry video and audio across joins, then refine jointly. Use one prompt or supply one conditioning per window.
+
+For image-to-video, **persistent_i2v_reference** adjusts the starting image's influence in later windows from 0 to 1. The default is 1. The first window keeps its own starting strength. Text-only clips skip this guidance.
+
+Requires ComfyUI's sequential context windows and LTX guide attention. Tested on ComfyUI 0.50.0 with LTX 2.5 AV.
+
 ## 2.2.0
 
 Added **Lokken Smart VAE Decode**. Connect a latent and its VAE to get an image batch. The node automatically reduces tile seams on supported LTX diffusion VAEs using overlapping tiles, extra edge context and shared noise.

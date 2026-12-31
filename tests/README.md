@@ -1,5 +1,13 @@
 # CPU checks
 
+`test_ltx_context_windows.py` uses synthetic packed audiovisual latents with
+ComfyUI's sampler. It checks window geometry, prompt routing, native joint
+parity, sequential carry, separate audio and video guidance, persistent
+reference weights and masks, LoRA coexistence and cleanup after cancellation.
+It needs ComfyUI with sequential context windows and LTX guide attention.
+These fixtures check data flow and numerical behavior. Inspect actual renders
+separately for continuity, appearance and audio.
+
 `test_smart_vae_decode.py` checks registration, prompt validation, native
 delegation, video batch order, tile layouts, overlap blending, interruption
 and a simulated out-of-memory retry. It covers older VAEs without the
@@ -28,7 +36,7 @@ tests simulate missing NVENC support and driver errors, check that Auto
 can fall back only at startup and compare libx264 packets. No model is
 downloaded or loaded. Testing hardware encoding requires a separate GPU run.
 
-Set `COMFYUI_PATH` to the ComfyUI source directory and run the test file with
+Set `COMFYUI_PATH` to the ComfyUI source directory and run each test file with
 ComfyUI's Python interpreter. For Windows portable, from the pack directory:
 
 ```powershell
@@ -36,6 +44,7 @@ $env:COMFYUI_PATH = (Resolve-Path '..\..').Path
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_post_processing.py'
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_power_lora_loader.py'
 & '..\..\..\python_embeded\python.exe' -s '.\tests\test_smart_vae_decode.py'
+& '..\..\..\python_embeded\python.exe' -s '.\tests\test_ltx_context_windows.py'
 ```
 
 The launcher enables ComfyUI argument parsing so `--cpu` takes effect before

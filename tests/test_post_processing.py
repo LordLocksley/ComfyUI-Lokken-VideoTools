@@ -67,7 +67,7 @@ class PostProcessingChecks(unittest.TestCase):
     def test_registration_and_medium_defaults(self):
         self.assertEqual(list(PACK.NODE_CLASS_MAPPINGS),
                          ['LokkenVideoFilePicker', 'LokkenVideoPostProcessing', 'LokkenVideoPostProcessingV2',
-                          'LokkenPowerLoraLoader', 'LokkenSmartVAEDecode'])
+                          'LokkenPowerLoraLoader', 'LokkenLTXContextWindows', 'LokkenSmartVAEDecode'])
         self.assertEqual(PACK.NODE_DISPLAY_NAME_MAPPINGS['LokkenVideoFilePicker'], 'Video File Picker — Lokken')
         picker = PACK.NODE_CLASS_MAPPINGS['LokkenVideoFilePicker']
         self.assertEqual(list(picker.INPUT_TYPES()['required']), ['path'])

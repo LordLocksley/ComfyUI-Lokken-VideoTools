@@ -4,6 +4,7 @@
 
 from .post_processing import PostProcessing, PostProcessingV2
 from .power_lora_loader import PowerLoraLoader
+from .ltx_context_windows import LokkenLTXContextWindows
 from .smart_vae_decode import SmartVAEDecode
 
 
@@ -33,6 +34,7 @@ NODE_CLASS_MAPPINGS = {
     "LokkenVideoPostProcessing": PostProcessing,
     "LokkenVideoPostProcessingV2": PostProcessingV2,
     "LokkenPowerLoraLoader": PowerLoraLoader,
+    "LokkenLTXContextWindows": LokkenLTXContextWindows,
     "LokkenSmartVAEDecode": SmartVAEDecode,
 }
 
@@ -41,6 +43,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LokkenVideoPostProcessing": "Video Post Processing — Lokken",
     "LokkenVideoPostProcessingV2": "Video Post Processing V2 — Lokken",
     "LokkenPowerLoraLoader": "Lokken Power LoRA Loader",
+    "LokkenLTXContextWindows": "Lokken LTX Context Windows",
     "LokkenSmartVAEDecode": "Lokken Smart VAE Decode",
 }
 

@@ -1,5 +1,9 @@
 # ComfyUI Lokken VideoTools
 
+**[Lokken LTX Context Windows](#lokken-ltx-context-windows)** (2.3.0) generates
+a continuous LTX video with sound in overlapping segments. Use a single
+prompt or direct each segment separately.
+
 **[Lokken Smart VAE Decode](#lokken-smart-vae-decode)** (2.2.0) reduces tile seams
 on supported LTX diffusion VAEs. Other inputs use ComfyUI's regular VAE Decode.
 
@@ -20,7 +24,7 @@ It works independently of the processing nodes.
 ## Quick start
 
 1. In ComfyUI Manager, install or update [Lokken VideoTools](https://registry.comfy.org/nodes/lokken-videotools)
-   to **2.2.0 or newer** for Smart VAE Decode. Restart ComfyUI and search
+   to **2.3.0 or newer** for LTX Context Windows. Restart ComfyUI and search
    for **Lokken**.
 2. To decode a video or image, connect the latent and VAE to **Lokken
    Smart VAE Decode**. Send its `IMAGE` output to your usual image or
@@ -42,6 +46,51 @@ restart ComfyUI. Choose one installation method to avoid duplicate nodes.
 ```sh
 git clone https://github.com/LordLocksley/ComfyUI-Lokken-VideoTools.git
 ```
+
+## Lokken LTX Context Windows
+
+Use this node with LTX audio and video packed by **LTXV Concat AV Latent**.
+Feed each pass from a model without another context handler. Match the window
+length and overlap in both passes. At 24 fps, a 361-frame window with 40 frames
+of overlap gives three windows in a 1,017-frame take. With 5 sequential steps
+and a 16-frame carry, the first pass starts each window using the previous
+window's last 16 video frames and the shared audio. The remaining steps blend
+overlapping predictions. Use 0 sequential steps for joint refinement.
+
+Use a current ComfyUI build with native LTX guide attention. ComfyUI 0.48.0
+introduced the required sequential window interface. The tested combination
+is ComfyUI 0.50.0 with LTX 2.5 AV. Connect the
+patched model to the guider. With **split_conds_to_windows** enabled, supply
+one prompt for the whole clip or one conditioning per window in order.
+Other counts use ComfyUI's time regions. Use a length of 8n + 1 frames
+and an overlap in multiples of 8. Sequential carry must fit within the
+overlap. For zero overlap, select joint sampling and Pyramid.
+
+### Keeping a consistent appearance
+
+For image-to-video, use **LTXV Img to Video Inplace** on frame zero only.
+The first window keeps the starting strength chosen for that pass.
+**persistent_i2v_reference** controls reuse in later windows during both
+sequential and joint sampling. The Long workflow shares one slider across
+both passes.
+
+| Strength | Effect in later windows |
+| --- | --- |
+| 0.00 | Skip the extra image. Previous-window carry and overlap still work. |
+| 0.01–0.99 | Weight attention between the video and the clean image. Try lowering this if the opening pose keeps returning. |
+| 1.00 (default) | Give the image full attention to help preserve appearance. |
+
+The slider weights attention before normalization. At 0.50 the visible
+effect may be more or less than halfway between the endpoints. Intermediate
+settings use masked attention and can take longer. The image occupies one
+extra latent position before local time zero and adds no output frames.
+Audio keeps its original timing. Older boolean values map to 0 or 1.
+
+Single windows, text-only input and masks other than a uniformly conditioned
+first frame with all later frames unmasked skip the reference. Appended
+guide frames are unsupported during sequential sampling. Use joint sampling
+for those guides. Windowing limits the context per model call. Decoding,
+audio and export still need memory for the full clip.
 
 ## Lokken Smart VAE Decode
 

@@ -1,7 +1,7 @@
 [project]
 name = "lokken-videotools"
-version = "2.2.0"
-description = "Reduce tile seams on LTX diffusion VAEs with Smart VAE Decode. Stack model LoRAs, pick videos, upscale with RTX or Lanczos, interpolate with RTX or RIFE, add grain, match tones and encode H.264 with audio."
+version = "2.3.0"
+description = "Generate longer LTX video with sound in overlapping windows. Reduce tile seams with Smart VAE Decode. Stack model LoRAs, pick videos, upscale with RTX or Lanczos, interpolate with RTX or RIFE, add grain, match tones and encode H.264 with audio."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later AND AGPL-3.0-only" }
 dependencies = []

@@ -2,8 +2,8 @@
 
 This notice covers the original Lokken node derived from Turbo Post Processing
 and the V2 node that shares its finishing and encoding code. It also covers
-the independent Lokken video file picker, Power LoRA Loader and Smart VAE
-Decode. No other Elvax nodes are included.
+the independent Lokken video file picker, Power LoRA Loader, LTX Context Windows
+and Smart VAE Decode. No other Elvax nodes are included.
 
 ## Included code
 
@@ -12,7 +12,7 @@ Decode. No other Elvax nodes are included.
 | Inherited post-processing backend, excluding the grain-derived portion | Elvax Nodes `nodes/post_processing.py`, GPL-3.0-or-later, as declared by the upstream README. |
 | Original node's frontend controls | Elvax Nodes `web/post_processing.js`, GPL-3.0-or-later. |
 | Grain-derived portion (`PostProcessing._grain_chunk`) | Elvax credits Fast Film Grain from Jean Thompson (VRGameDevGirl). The corresponding channel-weighted Gaussian-grain routine is present in the historical AGPLv3 source linked below. AGPL-3.0-only applies to this portion. |
-| Lokken registration, V2 processing, video file picker, Power LoRA Loader, Smart VAE Decode, tests and modifications | Copyright (C) 2026 LordLocksley, GPL-3.0-or-later, subject to the combined-work terms below. |
+| Lokken registration, V2 processing, video file picker, Power LoRA Loader, LTX Context Windows, Smart VAE Decode, tests and modifications | Copyright (C) 2026 LordLocksley, GPL-3.0-or-later, subject to the combined-work terms below. |
 
 The loader's design draws on the row controls in [rgthree-comfy](https://github.com/rgthree/rgthree-comfy)
 and the combined branches and memory management in [cicalooo's H3 Power LoRA Stack](https://github.com/cicalooo/ComfyUI-H3-PowerLoraStack).
